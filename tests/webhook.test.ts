@@ -68,4 +68,14 @@ describe("SecretStore", () => {
     expect(store.get("k")).toBe("valeur-secrète");
     expect(store.get("absent")).toBeUndefined();
   });
+
+  it("setMany écrit tout ou rien", () => {
+    const c = setup(false);
+    const store = new SecretStore(c.db, masterKey);
+    store.setMany({ a: "1", b: "2" });
+    expect([store.get("a"), store.get("b")]).toEqual(["1", "2"]);
+    // Une valeur qui fait échouer le chiffrement au milieu annule toute l'écriture.
+    expect(() => store.setMany({ c: "3", d: undefined as unknown as string })).toThrow();
+    expect(store.get("c")).toBeUndefined();
+  });
 });

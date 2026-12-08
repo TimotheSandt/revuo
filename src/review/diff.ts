@@ -12,6 +12,44 @@ export interface DiffFile {
   lines: DiffLine[];
 }
 
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+
+/**
+ * Chemin tel que Git l'écrit : entre guillemets avec échappements C et octets en octal
+ * quand il contient des caractères spéciaux ou non ASCII (`core.quotePath`), sinon brut.
+ */
+export function unquoteGitPath(raw: string): string {
+  if (!(raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"'))) return raw;
+  const bytes: number[] = [];
+  const chars = Array.from(raw.slice(1, -1)); // par point de code : un caractère hors BMP n'est pas coupé
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch !== "\\") {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const next = chars[i + 1] ?? "";
+    const oct = /^[0-7]{3}/.exec(chars.slice(i + 1, i + 4).join(""));
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8));
+      i += 3;
+    } else {
+      bytes.push(C_ESCAPES[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+const QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
+const HEADER = new RegExp(String.raw`^diff --git (${QUOTED}|a/.+?) (${QUOTED}|b/.+)$`);
+
+/** Retire le préfixe a/ ou b/ d'un chemin d'en-tête, après décodage éventuel. */
+function stripPrefix(raw: string, prefix: "a/" | "b/"): string {
+  const p = unquoteGitPath(raw);
+  return p.startsWith(prefix) ? p.slice(2) : p;
+}
+
 /** Analyse un diff unifié (format `git diff` / API GitHub). */
 export function parseDiff(diff: string): DiffFile[] {
   const files: DiffFile[] = [];
@@ -22,9 +60,9 @@ export function parseDiff(diff: string): DiffFile[] {
 
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-      oldPath = m?.[1] ?? "";
-      cur = { path: m?.[2] ?? "", status: "modified", binary: false, lines: [] };
+      const m = HEADER.exec(line);
+      oldPath = m ? stripPrefix(m[1]!, "a/") : "";
+      cur = { path: m ? stripPrefix(m[2]!, "b/") : "", status: "modified", binary: false, lines: [] };
       files.push(cur);
       inHunk = false;
       continue;
@@ -33,12 +71,18 @@ export function parseDiff(diff: string): DiffFile[] {
     if (!inHunk) {
       if (line.startsWith("new file mode")) cur.status = "added";
       else if (line.startsWith("deleted file mode")) cur.status = "deleted";
-      else if (line.startsWith("rename from ")) cur.status = "renamed";
+      else if (line.startsWith("rename from ")) {
+        cur.status = "renamed";
+        oldPath = unquoteGitPath(line.slice("rename from ".length));
+      } else if (line.startsWith("rename to ")) cur.path = unquoteGitPath(line.slice("rename to ".length));
       else if (line.startsWith("Binary files") || line.startsWith("GIT binary patch")) cur.binary = true;
       else if (line.startsWith("+++ ")) {
         const p = line.slice(4);
         if (p === "/dev/null") cur.path = oldPath;
-        else if (p.startsWith("b/")) cur.path = p.slice(2);
+        else {
+          const decoded = unquoteGitPath(p);
+          if (decoded.startsWith("b/")) cur.path = decoded.slice(2);
+        }
       }
     }
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);

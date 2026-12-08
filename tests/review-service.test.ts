@@ -120,6 +120,30 @@ describe("ReviewService : pull requests", () => {
     expect(s.api.createReview).not.toHaveBeenCalled();
     expect(s.store.begin("o/r", 1, "sha-1", "t", false)).toBeDefined(); // retentable
   });
+
+  it("une livraison en échec peut être redistribuée", async () => {
+    const s = setup({}, "désolé, pas de JSON");
+    await expect(s.service.handle("pull_request", "d1", prEvent())).rejects.toThrow(/sans JSON/);
+    s.complete.mockResolvedValueOnce({ text: answer, model: "m1", usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.01 } });
+    await s.service.handle("pull_request", "d1", prEvent());
+    expect(s.api.createReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("une revue interrompue par un arrêt redevient relisible au démarrage", async () => {
+    // Arrêt après la prise de la livraison d1 et le début de la revue, avant la fin.
+    expect(c.store.claimDelivery("d1")).toBe(true);
+    const id = c.store.begin("o/r", 1, "sha-1", "t", false);
+    expect(id).toBeDefined();
+    expect(c.store.begin("o/r", 1, "sha-1", "t", false)).toBeUndefined();
+    expect(c.store.failInterrupted()).toBe(1);
+    // La redistribution du même webhook est traitée.
+    await c.service.handle("pull_request", "d1", prEvent());
+    expect(c.api.createReview).toHaveBeenCalledTimes(1);
+    // Une fois traitée jusqu'au bout, elle n'est plus oubliée au redémarrage.
+    c.store.failInterrupted();
+    await c.service.handle("pull_request", "d1", prEvent());
+    expect(c.api.createReview).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ReviewService : mentions", () => {
@@ -148,6 +172,7 @@ describe("ReviewService : mentions", () => {
     ["utilisateur non autorisé", commentEvent("@revuo", "mallory")],
     ["autre bot", commentEvent("@revuo", "dependabot[bot]", "Bot")],
     ["adresse e-mail", commentEvent("écrire à a@revuo.com")],
+    ["autre application au nom proche", commentEvent("@revuo-dev relis")],
     ["issue sans PR", { ...commentEvent("@revuo"), issue: { number: 1 } }],
   ])("ignore : %s", async (_n, ev) => {
     await c.service.handle("issue_comment", "d", ev);
@@ -159,6 +184,15 @@ describe("ReviewService : mentions", () => {
     const s = setup();
     s.complete.mockRejectedValueOnce(new Error("quota"));
     await s.service.handle("issue_comment", "d1", commentEvent("@revuo ça va ?"));
-    expect((s.api.createIssueComment.mock.calls[0] as unknown as [string, number, string])[2]).toContain("n'a pas pu répondre");
+    const body = (s.api.createIssueComment.mock.calls[0] as unknown as [string, number, string])[2];
+    expect(body).toContain("n'a pas pu répondre");
+    expect(body).not.toContain("quota"); // le détail de l'erreur n'est pas publié
+  });
+
+  it("« @revuo[bot] relis » relance une revue (la mention est retirée en entier)", async () => {
+    await c.service.handle("pull_request", "d1", prEvent());
+    await c.service.handle("issue_comment", "d2", commentEvent("@revuo[bot] relis"));
+    expect(c.api.createReview).toHaveBeenCalledTimes(2);
+    expect(c.complete).toHaveBeenCalledTimes(2);
   });
 });

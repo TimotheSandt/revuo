@@ -29,6 +29,9 @@ parentPort.on("message", ({ file, text, max }) => {
 });
 `;
 
+/** Lecture refusée faute de budget : rendue au modèle comme un message, pas comme une panne. */
+class ReadBudgetError extends Error {}
+
 class SearchTimeout extends Error {}
 
 function nextMessage<T>(w: Worker, ms: number): Promise<T> {
@@ -81,12 +84,12 @@ export class RepoReader {
 
   private async content(path: string): Promise<string | undefined> {
     if (this.cache.has(path)) return this.cache.get(path);
-    if (this.readChars >= READER_LIMITS.totalReadChars) throw new Error("budget de lecture épuisé pour cette revue");
+    if (this.readChars >= READER_LIMITS.totalReadChars) throw new ReadBudgetError("budget de lecture épuisé pour cette revue");
     const text = await this.api.getFile(this.repo, path, this.sha);
     const ok = text !== undefined && !text.includes("\u0000") ? text : undefined;
     // Un contenu qui dépasse le budget restant n'est ni gardé ni compté : les fichiers déjà lus restent accessibles.
     if (ok && this.readChars + ok.length > READER_LIMITS.totalReadChars) {
-      throw new Error(`budget de lecture insuffisant pour ${path} (${ok.length} caractères, reste ${READER_LIMITS.totalReadChars - this.readChars})`);
+      throw new ReadBudgetError(`budget de lecture insuffisant pour ${path} (${ok.length} caractères, reste ${READER_LIMITS.totalReadChars - this.readChars})`);
     }
     this.readChars += ok?.length ?? 0;
     this.cache.set(path, ok);
@@ -106,7 +109,13 @@ export class RepoReader {
   async readFile(path: string, startLine = 1, endLine?: number): Promise<string> {
     const norm = RepoReader.normalize(path);
     if (!norm || !(await this.files()).has(norm)) return `Fichier introuvable dans le dépôt : ${path}`;
-    const text = await this.content(norm);
+    let text: string | undefined;
+    try {
+      text = await this.content(norm);
+    } catch (e) {
+      if (e instanceof ReadBudgetError) return `Lecture refusée : ${e.message}.`;
+      throw e;
+    }
     if (text === undefined) return `Fichier binaire ou illisible : ${norm}`;
     const lines = text.split("\n");
     const start = Math.max(1, Math.floor(startLine));
@@ -141,12 +150,22 @@ export class RepoReader {
     const candidates = [...(await this.files())].filter((f) => !norm || f === norm || f.startsWith(`${norm}/`)).sort();
     const scanned = candidates.slice(0, READER_LIMITS.searchMaxFiles);
     const hits: string[] = [];
+    const skipped: string[] = [];
     const worker = new Worker(SEARCH_WORKER, { eval: true, workerData: { pattern } });
     // Seul le temps passé dans le worker compte : les téléchargements GitHub ne consomment pas ce budget.
     let left = this.searchTimeoutMs;
     try {
       for (const f of scanned) {
-        const text = await this.content(f);
+        let text: string | undefined;
+        try {
+          text = await this.content(f);
+        } catch (e) {
+          // Un fichier hors budget est sauté : la recherche continue sur les autres.
+          if (!(e instanceof ReadBudgetError)) throw e;
+          // Pas d'arrêt : les fichiers déjà en cache restent lisibles, les autres sont refusés sans téléchargement.
+          skipped.push(f);
+          continue;
+        }
         if (!text) continue;
         worker.postMessage({ file: f, text, max: READER_LIMITS.searchMaxHits - hits.length });
         const t0 = Date.now();
@@ -160,7 +179,8 @@ export class RepoReader {
     } finally {
       await worker.terminate();
     }
-    const note = candidates.length > scanned.length ? `\n(${candidates.length - scanned.length} fichiers non parcourus : précisez un préfixe)` : "";
+    let note = candidates.length > scanned.length ? `\n(${candidates.length - scanned.length} fichiers non parcourus : précisez un préfixe)` : "";
+    if (skipped.length) note += `\n(non lus, budget de lecture insuffisant : ${skipped.slice(0, 10).join(", ")}${skipped.length > 10 ? "…" : ""})`;
     return (hits.length ? hits.join("\n") : "Aucun résultat.") + note;
   }
 }

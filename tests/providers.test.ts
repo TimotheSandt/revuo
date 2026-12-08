@@ -83,6 +83,9 @@ describe("buildProviders", () => {
     expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api", "claude-subscription"]);
     expect(buildProviders(loadEnv({ ...base, ANTHROPIC_API_KEY: "k" })).map((p) => p.id)).toEqual(["claude-api"]);
     expect(buildProviders(loadEnv(base))).toEqual([]);
+    // Un identifiant hérité d'Object n'appelle rien (ordre passé directement, PROVIDER_ORDER le refuse déjà).
+    expect(buildProviders(env, {}, ["constructor", "__proto__", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(() => loadEnv({ ...base, PROVIDER_ORDER: "constructor" })).toThrow(/PROVIDER_ORDER/);
   });
 });
 

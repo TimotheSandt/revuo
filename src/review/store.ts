@@ -16,7 +16,31 @@ export class ReviewStore {
   /** true la première fois qu'un identifiant de livraison est vu (GitHub peut rejouer). */
   claimDelivery(id: string): boolean {
     if (!id) return true;
-    return Number(this.db.prepare("INSERT OR IGNORE INTO deliveries (id) VALUES (?)").run(id).changes) > 0;
+    return Number(this.db.prepare("INSERT OR IGNORE INTO deliveries (id, done) VALUES (?, 0)").run(id).changes) > 0;
+  }
+
+  /** Marque une livraison comme traitée jusqu'au bout. */
+  completeDelivery(id: string): void {
+    if (id) this.db.prepare("UPDATE deliveries SET done=1 WHERE id=?").run(id);
+  }
+
+  /** Oublie une livraison dont le traitement a échoué : une redistribution depuis GitHub sera traitée. */
+  releaseDelivery(id: string): void {
+    if (id) this.db.prepare("DELETE FROM deliveries WHERE id=?").run(id);
+  }
+
+  /**
+   * Au démarrage : une revue restée « running » a été interrompue (arrêt du processus, la file est en mémoire).
+   * Elle passe en échec pour que le commit redevienne relisible, et les livraisons inachevées sont oubliées
+   * pour qu'une redistribution depuis GitHub soit traitée. Retourne le nombre de revues concernées.
+   */
+  failInterrupted(): number {
+    this.db.prepare("DELETE FROM deliveries WHERE done=0").run();
+    return Number(
+      this.db
+        .prepare("UPDATE reviews SET status='failed', error='interrompue (redémarrage du serveur)', finished_at=datetime('now') WHERE status='running'")
+        .run().changes,
+    );
   }
 
   /** Démarre une revue ; undefined si ce commit est déjà relu ou en cours (sauf `force`). */

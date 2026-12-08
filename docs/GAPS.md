@@ -3,13 +3,11 @@
 - M1 restant : DOC-01 à valider sur un vrai VPS ; obtention réelle du certificat HTTPS par Caddy non testée ici (pas de domaine).
 - `npm run dev` jamais lancé avec un vrai `.env` (le serveur compilé `node dist/index.js` a démarré en M2, sans app GitHub ni fournisseur réels).
 - `node:sqlite` est encore marqué expérimental par Node : à surveiller (alternative : better-sqlite3).
-- La CI n'a pas encore tourné sur ce code (première exécution sur la PR du lot).
 - Protection de `main` : à poser par l'utilisateur (commande fournie).
 - Conditions d'usage d'Anthropic pour un jeton d'abonnement en automatisation à vérifier avant PRV-03.
 - Prix du VPS recommandé à confirmer le jour de la location.
-- Licence non choisie : pas de fichier LICENSE tant que l'utilisateur n'a pas tranché.
+- Licence : MIT retenue (fichier `LICENSE`).
 - Le flux manifeste (`/setup`) et l'API GitHub n'ont été testés qu'avec un faux `fetch` : jamais contre github.com (à faire lors du premier déploiement).
-- PR #2 (scaffold) non fusionnée au moment de ce lot : les branches suivantes sont empilées dessus.
 - PRV-02/03 jamais appelés pour de vrai (pas de clé ni de jeton ici) : seuls des faux `fetch` et `query` sont testés. Le nom de modèle par défaut `claude-sonnet-5-5` et la forme exacte du message `result` du Agent SDK sont à confirmer au premier essai réel.
 - Clés des fournisseurs lues dans l'environnement du serveur (M1) ; stockage chiffré en base et saisie via le site prévus en M2 (WEB-09).
 - Pipeline jamais exécuté contre un vrai GitHub ni un vrai modèle : test de bout en bout à faire au premier déploiement (checklist dans la doc d'installation).
@@ -29,9 +27,9 @@
 - M2 : la page Dépôts interroge GitHub à chaque affichage (pas de cache) ; acceptable pour quelques installations.
 - M2 : htmx prévu par ARCHITECTURE.md non utilisé à ce stade (formulaires HTML classiques suffisent) ; à introduire seulement si une page en a besoin.
 - Prix et nom de gamme Hetzner à vérifier le jour de la location.
+- Suites de #18 : le verrou de `deploy/backup.sh` (`flock`) et la restauration sans `-wal`/`-shm` ne sont pas exécutés ici (il faut un vrai `docker compose`). Les montants de l'abonnement Claude restent comptés dans le coût connu en tant qu'estimation du SDK, affichée comme telle (choix fait en #16), et non mis à `null`.
 - M3 : Mistral, Gemini, OpenAI, OpenRouter, Ollama et vLLM testés avec un faux `fetch` seulement. À vérifier au premier essai réel : format exact des réponses, coût OpenRouter (`usage.cost`), comportement de Gemini quand `maxOutputTokens` est atteint pendant le raisonnement, refus éventuel de `max_tokens` par certains serveurs compatibles.
 - M3 : modèles par défaut `mistral-large-latest` et `gemini-2.5-flash` à confirmer le jour du déploiement (les noms changent) ; OpenAI et OpenRouter n'ont pas de défaut, le modèle est obligatoire.
 - M3 : qualité des revues avec des modèles autres que Claude non évaluée ; le prompt et le format JSON n'ont été mis au point qu'avec Claude. Un modèle local à contexte court tronque le prompt sans erreur (réglage `num_ctx` documenté).
 - M3 : modèles et URL des fournisseurs lus seulement dans `.env` (pas de saisie sur le site) : une URL saisie sur le site permettrait de faire appeler au serveur une adresse interne arbitraire.
 - M3 : `docs/TUNNELS.md` jamais suivie de bout en bout (ni Tailscale ni Cloudflare Tunnel ici). Points à confirmer : routage du conteneur vers une adresse Tailscale sans réglage Docker, réécriture de l'en-tête `Host` nécessaire pour Ollama derrière Cloudflare, libellés de la console Zero Trust.
-
