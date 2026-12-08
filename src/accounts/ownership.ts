@@ -79,7 +79,9 @@ export class OwnershipStore {
    * qui porte le nom du compte GitHub d'installation (inscription postérieure à l'installation).
    */
   ownerOf(id: number, accountLogin: string): number | null {
-    const inst = this.get(id) ?? this.record(id, accountLogin);
+    const known = this.get(id);
+    // Compte GitHub renommé : le nouveau nom est enregistré (le propriétaire est conservé) pour que ses dépôts restent rattachés.
+    const inst = known && known.accountLogin === accountLogin.toLowerCase() ? known : this.record(id, accountLogin);
     if (inst.ownerId !== null || inst.assigned) return inst.ownerId;
     const claim = this.activeUser(inst.accountLogin);
     if (claim !== null) this.db.prepare("UPDATE installations SET owner_id = ? WHERE id = ? AND owner_id IS NULL").run(claim, id);

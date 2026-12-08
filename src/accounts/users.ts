@@ -115,14 +115,34 @@ export class UserStore {
   onLogin(login: string, githubId: number): LoginOutcome {
     const l = login.toLowerCase();
     const envRole = this.fromEnv(l);
-    let u = this.row("SELECT * FROM users WHERE github_id = ?", githubId) ?? this.byLogin(l);
-    if (u && u.githubId !== null && u.githubId !== githubId) {
-      // Login repris par un autre compte GitHub : l'ancien compte garde son identifiant, le nouveau ne l'hérite pas.
-      return { kind: "refused", reason: "closed" };
-    }
-    if (u && (u.login !== l || u.githubId === null)) {
-      this.db.prepare("UPDATE users SET login = ?, github_id = ? WHERE id = ?").run(l, githubId, u.id);
-      u = this.byId(u.id)!;
+    this.db.exec("BEGIN IMMEDIATE");
+    let u: User | undefined;
+    try {
+      u = this.row("SELECT * FROM users WHERE github_id = ?", githubId);
+      const holder = this.byLogin(l);
+      if (!u && holder && holder.githubId === null) {
+        // Compte de .env créé avant sa première connexion : il reçoit son identifiant GitHub.
+        this.db.prepare("UPDATE users SET github_id = ? WHERE id = ?").run(githubId, holder.id);
+        u = this.byId(holder.id);
+      } else if (holder && holder.id !== u?.id) {
+        // Login libéré sur GitHub puis repris par un autre compte : l'ancien compte est mis de côté sous un nom
+        // qui n'est pas un login GitHub valide, avec ses facteurs ; le nouveau titulaire n'en hérite rien.
+        this.renameLogin(holder, `~${holder.githubId ?? `u${holder.id}`}`);
+      }
+      // Changement de login GitHub : le compte, ses facteurs de second facteur et ses sessions suivent l'identifiant numérique.
+      if (u && u.login !== l) {
+        this.renameLogin(u, l);
+        u = this.byId(u.id);
+      }
+      if (envRole && u && u.status !== "active") {
+        // Statut effectif enregistré : propriété des installations, partages et page Comptes voient un compte actif.
+        this.db.prepare("UPDATE users SET status = 'active', decided_at = datetime('now'), decided_by = 'env' WHERE id = ?").run(u.id);
+        u = this.byId(u.id);
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
     }
     if (envRole) {
       if (!u) u = this.insert(l, githubId, envRole, "active", "env");
@@ -137,6 +157,15 @@ export class UserStore {
     if (u.status === "pending") return { kind: "pending", user: u };
     if (u.status === "suspended" || u.status === "rejected") return { kind: "refused", reason: u.status };
     return { kind: "ok", user: u };
+  }
+
+  /** Renomme un compte et ce qui est rangé sous son login (facteurs) ; ses sessions sont fermées. À appeler dans une transaction. */
+  private renameLogin(u: User, to: string): void {
+    this.db.prepare("UPDATE users SET login = ? WHERE id = ?").run(to, u.id);
+    for (const table of ["mfa_totp", "mfa_backup_codes", "mfa_passkeys"]) {
+      this.db.prepare(`UPDATE ${table} SET login = ? WHERE login = ?`).run(to, u.login);
+    }
+    this.db.prepare("DELETE FROM sessions WHERE login = ?").run(u.login);
   }
 
   private insert(login: string, githubId: number, role: Role, status: UserStatus, decidedBy: string | null): User {

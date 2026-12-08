@@ -53,7 +53,11 @@ holder.service = new ReviewService({
     const found = credentials.agent(ownerId, order);
     if (!found) return undefined;
     const reviewer = new AgentReviewer({ ...found.creds, model: env.CLAUDE_MODEL, workDir: join(env.DATA_DIR, "claude-agent-home") });
-    return Object.assign(reviewer, { billing: found.billing });
+    // L'appel de l'agent compte dans la limite du jeu qui le paie, comme un appel simple.
+    return {
+      billing: found.billing,
+      review: (args: Parameters<AgentReviewer["review"]>[0]) => credentials.guarded(found.source, "claude-agent", () => reviewer.review(args)),
+    };
   },
   getApi: async (id) => getClient().forInstallation(id),
   ownership,

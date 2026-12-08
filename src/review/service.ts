@@ -173,7 +173,13 @@ export class ReviewService {
     const text = p.comment.body.replace(mention, " ").trim();
     const installationId = p.installation.id;
     await this.queue.enqueue(`${repo}#${number}`, async () => {
-      if (!this.settings(repo).enabled) return; // désactivé pendant l'attente
+      const now = this.settings(repo);
+      if (!now.enabled) return; // désactivé pendant l'attente
+      // Auteurs autorisés modifiés (ou propriétaire changé) pendant l'attente : la mention n'est plus servie.
+      if (!this.isAllowed(p.comment.user.login, now)) {
+        this.d.log.info({ repo, user: p.comment.user.login }, "auteur retiré pendant l'attente, mention ignorée");
+        return;
+      }
       const api = await this.d.getApi(installationId);
       await api.reactToComment(repo, p.comment.id, "eyes").catch(() => undefined);
       try {
@@ -205,6 +211,11 @@ export class ReviewService {
     const pr = await api.getPull(repo, number);
     const sha = pr.head.sha;
     const ownerId = this.ownerOf(installationId, repo);
+    // Événement de PR resté en file : l'auteur est revérifié avec les réglages du moment (liste ou propriétaire changés).
+    if (trigger.startsWith("pull_request:") && !this.isAllowed(pr.user.login, this.settings(repo))) {
+      this.d.log.info({ repo, number, author: pr.user.login }, "auteur retiré pendant l'attente, revue abandonnée");
+      return;
+    }
     const reviewId = this.d.store.begin(repo, number, sha, trigger, force, "review", ownerId);
     if (reviewId === undefined) {
       this.d.log.info({ repo, number, sha }, "commit déjà relu");
@@ -273,7 +284,15 @@ export class ReviewService {
     }
     try {
       const res = await agent.review({ system: req.system, user: req.user, reader: new RepoReader(api, repo, sha), signal: req.signal });
-      parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
+      try {
+        parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
+      } catch (e) {
+        // L'appel a été payé : il est tracé à part (revue en échec) pour compter dans les coûts et les limites du mois.
+        const id = this.d.store.begin(repo, number, sha, "agent:rejected", true, "review", ownerId)!;
+        this.d.store.recordUsage(id, { provider: res.providerId, model: res.model, usage: res.usage, billing: agent.billing });
+        this.d.store.fail(id, `réponse de l'agent non conforme, repli sur le mode simple : ${e instanceof Error ? e.message : String(e)}`);
+        throw e;
+      }
       return { ...res, billing: agent.billing };
     } catch (e) {
       if (overall.aborted) throw e; // délai global écoulé : plus de temps pour le mode simple

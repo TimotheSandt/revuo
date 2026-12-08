@@ -138,7 +138,10 @@ docker compose exec app node dist/cli/reset-mfa.js VOTRE_LOGIN
 ```
 
 ### Plusieurs comptes
-Avec `SIGNUP_MODE=approval` (ou `open`), d'autres personnes peuvent utiliser votre instance avec leur compte GitHub :
+Avec `SIGNUP_MODE=approval` (ou `open`), d'autres personnes peuvent utiliser votre instance avec leur compte GitHub.
+
+**Préalable : rendre l'app publique.** L'app est créée privée (manifeste `public: false`) : seul votre compte peut l'installer. Pour que d'autres comptes GitHub l'installent, ouvrez sur GitHub les réglages de l'app (**Settings > Developer settings > GitHub Apps > <nom de l'app> > Advanced**), puis **Make public**. Cela vaut aussi pour une app créée avant le jalon 4. « Publique » veut seulement dire installable par d'autres comptes : l'accès au site reste réglé par `SIGNUP_MODE` et la page Comptes, et seuls les auteurs autorisés déclenchent une revue.
+
 1. La personne ouvre `/login` et se connecte avec GitHub. Avec `approval`, elle voit « Compte en attente » : validez-la dans **Comptes**.
 2. Elle s'inscrit au second facteur, puis installe l'app GitHub sur ses dépôts (lien de l'app : `https://github.com/apps/<nom de l'app>`). Les dépôts d'une installation appartiennent à la personne qui l'a faite ; un administrateur peut changer ce rattachement dans **Comptes**.
 3. Dans **Fournisseurs**, elle colle ses propres identifiants : jeton `claude setup-token` de son abonnement Claude, ou clé API d'un fournisseur. Les clés de `.env` et les serveurs locaux (Ollama, API compatible) restent réservés aux administrateurs.

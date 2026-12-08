@@ -5,6 +5,8 @@ import type { InstallationApi } from "../src/github/app.js";
 import { loadEnv } from "../src/config/env.js";
 import { ReviewService } from "../src/review/service.js";
 import { ReviewStore } from "../src/review/store.js";
+import { RepoSettingsStore } from "../src/review/settings.js";
+import { parseRepoForm } from "../src/web/repos.js";
 import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
@@ -38,6 +40,16 @@ describe("OwnershipStore (USR-02)", () => {
     expect(o.ownerOfRepo("autre/projet")).toBeUndefined();
   });
 
+  it("compte GitHub renommé : nouveau nom enregistré, propriétaire conservé", () => {
+    const db = openDb(":memory:");
+    const o = new OwnershipStore(db);
+    const alice = addUser(db, "alice");
+    o.record(5, "acme", "alice");
+    expect(o.ownerOf(5, "Acme-Corp")).toBe(alice);
+    expect(o.get(5)?.accountLogin).toBe("acme-corp");
+    expect(o.ownerOfRepo("acme-corp/r")).toBe(alice);
+  });
+
   it("un choix d'administrateur n'est jamais remplacé, même « instance »", () => {
     const db = openDb(":memory:");
     const o = new OwnershipStore(db);
@@ -68,14 +80,15 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
       reactToComment: vi.fn(async () => undefined),
     };
     const complete = vi.fn(async () => ({ text: '{"summary":"ok","verdict":"comment","findings":[]}', model: "m", usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } }));
-    const svc = new ReviewService({
+    const deps: ConstructorParameters<typeof ReviewService>[0] = {
       env, store, ownership,
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       providers: () => [{ id: "fake", complete }],
       getApi: async () => api as unknown as InstallationApi,
       botSlug: () => "revuo",
-    });
-    return { db, svc, store, ownership };
+    };
+    const svc = new ReviewService(deps);
+    return { db, env, svc, store, ownership, deps };
   }
 
   it("événement installation : rattachement puis suppression ; la revue porte le propriétaire", async () => {
@@ -91,6 +104,18 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
     expect(t.store.list({ limit: 10, offset: 0, scope: { ownerId: alice + 1 } }).total).toBe(0);
     await t.svc.handle("installation", "d3", { action: "deleted", installation: { id: 9, account: { login: "acme" } }, sender: { login: "alice" } });
     expect(t.ownership.get(9)).toBeUndefined();
+  });
+
+  it("auteur retiré de la liste pendant l'attente dans la file : revue abandonnée", async () => {
+    const t = setup();
+    const repoSettings = new RepoSettingsStore(t.db, t.env);
+    const svc = new ReviewService({ ...t.deps, settings: (r) => repoSettings.effective(r) });
+    await svc.reviewPull(4, "zed/r", 2, "pull_request:opened", false);
+    expect(t.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()).toEqual({ n: 1 });
+    // La liste du dépôt ne contient plus alice : sa PR encore en file n'est pas relue.
+    repoSettings.save("zed/r", { ...parseRepoForm({ enabled: "on", allowed_authors: "bob" }).overrides! });
+    await svc.reviewPull(4, "zed/r", 3, "pull_request:synchronize", false);
+    expect(t.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()).toEqual({ n: 1 });
   });
 
   it("installation inconnue : créée à la volée, revue rattachée à l'instance", async () => {
@@ -158,6 +183,14 @@ describe("site : cloisonnement par compte (USR-02)", () => {
     expect((await t.bob.get("/app/repos")).body).not.toContain("Bob/projet");
     const bad = await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "999" });
     expect(bad.statusCode).toBe(400);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "" })).statusCode).toBe(400);
+    // Propriétaire suspendu : affiché et sélectionné, renvoyé tel quel sans erreur.
+    t.db.prepare("UPDATE users SET status='suspended' WHERE login='timothe'").run();
+    t.db.prepare("UPDATE users SET role='admin' WHERE login='timothe'").run();
+    const after = await t.admin.get("/app/admin/users");
+    expect(after.body).toMatch(/<option value="\d+" selected>timothe \(inactif\)<\/option>/);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: String(t.id("timothe")) })).statusCode).toBe(200);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "instance" })).body).toContain("rattachée à l&#39;instance");
     // Un membre ne peut pas changer de propriétaire.
     expect((await t.bob.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: String(t.id("bob")) })).statusCode).toBe(403);
   });
