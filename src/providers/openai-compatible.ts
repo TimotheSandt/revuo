@@ -46,7 +46,10 @@ export class OpenAiCompatibleProvider implements Provider {
   }
 
   async complete(req: CompleteRequest): Promise<CompleteResult> {
-    const url = `${this.o.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    // Suffixe ajouté au chemin, pas à la chaîne : une URL avec paramètres (`/v1?tenant=x`) les garde.
+    const target = new URL(this.o.baseUrl);
+    target.pathname = `${target.pathname.replace(/\/+$/, "")}/chat/completions`;
+    const url = target.toString();
     // Noms en minuscules avant fusion : fetch ignore la casse et joindrait sinon deux valeurs (« Authorization » + « authorization »).
     const headers: Record<string, string> = { "content-type": "application/json" };
     for (const [k, v] of Object.entries(this.o.headers ?? {})) headers[k.toLowerCase()] = v;

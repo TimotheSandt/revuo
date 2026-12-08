@@ -273,3 +273,12 @@ describe("en-têtes configurés : noms normalisés avant fusion", () => {
   });
 });
 
+describe("URL de base avec paramètres", () => {
+  it("ajoute /chat/completions au chemin et garde la chaîne de requête", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    const p = new OpenAiCompatibleProvider({ id: "openai-compatible", baseUrl: "http://vllm:8000/v1/?tenant=revuo", model: "m", fetch: f as unknown as typeof fetch });
+    await p.complete(req);
+    expect(sent(f).url).toBe("http://vllm:8000/v1/chat/completions?tenant=revuo");
+  });
+});
+
