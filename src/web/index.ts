@@ -123,6 +123,11 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
       sessions.destroyAllFor(session.login);
       return undefined;
     }
+    // Session ouverte par un autre compte GitHub qui portait ce login : elle ne vaut rien pour le titulaire actuel.
+    if (user.githubId !== null && user.githubId !== session.githubId) {
+      sessions.destroy(id);
+      return undefined;
+    }
     return { id, session, user };
   };
 
@@ -168,18 +173,21 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     if (sessionOf(req)?.session.mfaOk) return reply.redirect("/app");
     const ready = deps.secrets.get("github_client_id") !== undefined;
     const mode = deps.env.SIGNUP_MODE;
-    const open = deps.env.WEB_ALLOWED_LOGINS.length > 0 || deps.env.ADMIN_LOGINS.length > 0 || mode !== "closed";
+    const envListed = deps.env.WEB_ALLOWED_LOGINS.length > 0 || deps.env.ADMIN_LOGINS.length > 0;
     const intro =
       mode === "open"
         ? "Connexion ou inscription avec votre compte GitHub, puis second facteur."
         : mode === "approval"
           ? "Connexion avec votre compte GitHub, puis second facteur. Un nouveau compte doit être validé par un administrateur."
           : "Accès réservé aux comptes autorisés, avec second facteur.";
+    // Le bouton reste affiché : un compte activé sur le site entre même si .env ne liste personne ; le retour de GitHub décide.
+    const notice =
+      !envListed && mode === "closed"
+        ? `<p class="error">Aucun compte n'est listé dans <code>.env</code> : renseignez <code>ADMIN_LOGINS</code> (ou <code>WEB_ALLOWED_LOGINS</code>) pour le premier administrateur.</p>`
+        : "";
     const body = !ready
       ? `<p>L'app GitHub n'est pas encore créée : ouvrez <code>/setup</code> (voir la doc d'installation).</p>`
-      : !open
-        ? `<p class="error">Aucun compte autorisé : renseignez <code>ADMIN_LOGINS</code> (ou <code>WEB_ALLOWED_LOGINS</code>) dans <code>.env</code>.</p>`
-        : `<p>${intro}</p><p><a href="/auth/github"><button type="button">Se connecter avec GitHub</button></a></p>`;
+      : `${notice}<p>${intro}</p><p><a href="/auth/github"><button type="button">Se connecter avec GitHub</button></a></p>`;
     return render(reply, "Connexion", body);
   });
 

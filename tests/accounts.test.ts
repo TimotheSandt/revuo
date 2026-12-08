@@ -57,10 +57,37 @@ describe("UserStore (USR-01)", () => {
     expect(users.byLogin("bob")).toBeUndefined();
   });
 
-  it("un login repris par un autre compte GitHub n'hérite pas du compte", () => {
-    const users = storeWith({ SIGNUP_MODE: "open" });
+  it("un login repris par un autre compte GitHub n'hérite ni du compte ni de ses facteurs", () => {
+    const env = loadEnv({ PUBLIC_URL, MASTER_KEY: masterKey, SIGNUP_MODE: "approval" });
+    const db = openDb(":memory:");
+    const users = new UserStore(db, env);
+    const old = users.onLogin("bob", 8);
+    db.prepare("INSERT INTO mfa_totp (login, secret_encrypted) VALUES ('bob', 'x')").run();
+    const now = users.onLogin("bob", 9);
+    expect(now).toMatchObject({ kind: "pending", user: { login: "bob", githubId: 9 } });
+    expect(now.kind === "pending" && old.kind === "pending" && now.user.id !== old.user.id).toBe(true);
+    expect(users.byLogin("~8")).toMatchObject({ githubId: 8 });
+    expect(db.prepare("SELECT login FROM mfa_totp").all()).toEqual([{ login: "~8" }]);
+  });
+
+  it("changement de login GitHub : le compte garde ses facteurs, ses sessions sont fermées", () => {
+    const db = openDb(":memory:");
+    const users = new UserStore(db, loadEnv({ PUBLIC_URL, MASTER_KEY: masterKey, SIGNUP_MODE: "open" }));
     users.onLogin("bob", 8);
-    expect(users.onLogin("bob", 9)).toEqual({ kind: "refused", reason: "closed" });
+    db.prepare("INSERT INTO mfa_totp (login, secret_encrypted) VALUES ('bob', 'x')").run();
+    db.prepare("INSERT INTO sessions (id_hash, login, github_id, csrf, created_at, expires_at) VALUES ('s', 'bob', 8, 'c', 0, 9e12)").run();
+    expect(users.onLogin("Robert", 8)).toMatchObject({ kind: "ok", user: { login: "robert" } });
+    expect(db.prepare("SELECT login FROM mfa_totp").all()).toEqual([{ login: "robert" }]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+  });
+
+  it("compte en attente ajouté à .env : enregistré actif", () => {
+    const env = loadEnv({ PUBLIC_URL, MASTER_KEY: masterKey, SIGNUP_MODE: "approval" });
+    const users = new UserStore(openDb(":memory:"), env);
+    users.onLogin("alice", 7);
+    env.WEB_ALLOWED_LOGINS.push("alice");
+    users.onLogin("alice", 7);
+    expect(users.byLogin("alice")).toMatchObject({ status: "active", decidedBy: "env" });
   });
 
   it("compte retiré de .env : inactif, puis réactivable par un administrateur", () => {
@@ -143,5 +170,18 @@ describe("inscription et validation sur le site (USR-01)", () => {
     expect((await new Browser(app).get("/login")).body).toContain("doit être validé par un administrateur");
     const open = makeApp({ WEB_ALLOWED_LOGINS: "", SIGNUP_MODE: "open" });
     expect((await new Browser(open.app).get("/login")).body).toContain("Connexion ou inscription");
+    // Aucun compte dans .env : avertissement, mais le bouton reste pour les comptes activés sur le site.
+    const empty = (await new Browser(makeApp({ WEB_ALLOWED_LOGINS: "", SIGNUP_MODE: "closed" }).app).get("/login")).body;
+    expect(empty).toContain("Aucun compte n'est listé");
+    expect(empty).toContain('href="/auth/github"');
+  });
+
+  it("session ouverte par l'ancien titulaire d'un login : refusée", async () => {
+    const { app, clock, setUser, db } = makeApp({ ADMIN_LOGINS: "timothe", WEB_ALLOWED_LOGINS: "", SIGNUP_MODE: "open" });
+    setUser({ login: "bob", id: 8 });
+    const bob = new Browser(app);
+    await enroll(bob, clock);
+    db.prepare("UPDATE users SET github_id = 99 WHERE login = 'bob'").run();
+    expect((await bob.get("/app")).headers.location).toBe("/login");
   });
 });
