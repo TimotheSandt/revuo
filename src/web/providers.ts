@@ -30,8 +30,28 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
         : inEnv
           ? `<span class="ok">Lue dans <code>${p.envVar}</code></span>`
           : `<span class="muted">Absente</span>`;
+      const env = deps.env as unknown as Record<string, string | undefined>;
+      const extra: string[] = [];
+      if ("modelVar" in p) {
+        const model = env[p.modelVar];
+        extra.push(
+          model
+            ? `Modèle : <code>${esc(model)}</code> <span class="muted">(${p.modelVar})</span>`
+            : `Modèle : <span class="error">absent, renseigner <code>${p.modelVar}</code></span>`,
+        );
+      }
+      if ("urlVar" in p) {
+        // L'URL n'est pas réaffichée : elle peut contenir un identifiant.
+        extra.push(
+          env[p.urlVar]
+            ? `URL : <span class="ok">définie</span> <span class="muted">(${p.urlVar})</span>`
+            : `URL : <span class="error">absente, renseigner <code>${p.urlVar}</code></span>`,
+        );
+      }
+      if ("keyOptional" in p) extra.push(`<span class="muted">Clé facultative (serveur sans authentification).</span>`);
       return (
-        `<div class="card"><h2>${esc(p.label.replace(/`/g, ""))}</h2><p>État : ${status}</p>` +
+        `<div class="card"><h2>${esc(p.label.replace(/`/g, ""))}</h2><p>État de la clé : ${status}</p>` +
+        extra.map((e) => `<p>${e}</p>`).join("") +
         `<form method="post" action="/app/providers/${p.id}">${csrfField(csrf)}` +
         `<label for="k-${p.id}">${inDb ? "Remplacer la clé" : "Enregistrer une clé"}</label>` +
         `<input id="k-${p.id}" name="key" type="password" autocomplete="off" spellcheck="false" required minlength="8" maxlength="1000"> ` +

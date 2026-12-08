@@ -4,7 +4,9 @@ import { loadEnv } from "../src/config/env.js";
 import { AnthropicApiProvider } from "../src/providers/anthropic-api.js";
 import { ClaudeSubscriptionProvider, type QueryFn } from "../src/providers/claude-subscription.js";
 import { completeWithFallback } from "../src/providers/fallback.js";
-import { buildProviders } from "../src/providers/index.js";
+import { GeminiProvider } from "../src/providers/gemini.js";
+import { agentCredentials, buildProviders } from "../src/providers/index.js";
+import { OpenAiCompatibleProvider } from "../src/providers/openai-compatible.js";
 import type { Provider } from "../src/providers/types.js";
 
 const req = { system: "sys", user: "hello", maxTokens: 100 };
@@ -77,9 +79,206 @@ describe("repli entre fournisseurs", () => {
 describe("buildProviders", () => {
   const base = { PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64") };
   it("respecte l'ordre et ignore les fournisseurs sans identifiants", () => {
-    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", PROVIDER_ORDER: "claude-api,claude-subscription,inconnu,constructor,__proto__" });
+    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", PROVIDER_ORDER: "claude-api,claude-subscription,mistral" });
     expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api", "claude-subscription"]);
     expect(buildProviders(loadEnv({ ...base, ANTHROPIC_API_KEY: "k" })).map((p) => p.id)).toEqual(["claude-api"]);
     expect(buildProviders(loadEnv(base))).toEqual([]);
+    // Un identifiant hérité d'Object n'appelle rien (ordre passé directement, PROVIDER_ORDER le refuse déjà).
+    expect(buildProviders(env, {}, ["constructor", "__proto__", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(() => loadEnv({ ...base, PROVIDER_ORDER: "constructor" })).toThrow(/PROVIDER_ORDER/);
   });
 });
+
+type FetchMock = ReturnType<typeof vi.fn<(u: string | URL | Request, init?: RequestInit) => Promise<Response>>>;
+const mockFetch = (body: unknown, status = 200): FetchMock =>
+  vi.fn(async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status }));
+const sent = (f: FetchMock) => {
+  const [url, init] = f.mock.calls[0]!;
+  return { url: String(url), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) as Record<string, unknown> };
+};
+
+describe("OpenAiCompatibleProvider (PRV-04, PRV-06, PRV-07)", () => {
+  const completion = { model: "mistral-large-2", choices: [{ message: { content: "réponse" }, finish_reason: "stop" }], usage: { prompt_tokens: 2000, completion_tokens: 1000 } };
+
+  it("appelle /chat/completions avec la clé, le prompt système et calcule le coût", async () => {
+    const f = mockFetch(completion);
+    const p = new OpenAiCompatibleProvider({ id: "mistral", baseUrl: "https://api.mistral.ai/v1/", apiKey: "mk", model: "mistral-large-latest", pricePerMTok: { input: 2, output: 6 }, fetch: f as unknown as typeof fetch });
+    const r = await p.complete(req);
+    expect(r).toEqual({ text: "réponse", model: "mistral-large-2", usage: { inputTokens: 2000, outputTokens: 1000, costUsd: 0.01 } });
+    const s = sent(f);
+    expect(s.url).toBe("https://api.mistral.ai/v1/chat/completions");
+    expect(s.headers.authorization).toBe("Bearer mk");
+    expect(s.body).toEqual({ model: "mistral-large-latest", max_tokens: 100, messages: [{ role: "system", content: "sys" }, { role: "user", content: "hello" }] });
+  });
+
+  it("sans clé : aucun en-tête Authorization ; coût par défaut et champ max_completion_tokens", async () => {
+    const f = mockFetch({ choices: [{ message: { content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] } }], usage: { prompt_tokens: 3, completion_tokens: 4 } });
+    const p = new OpenAiCompatibleProvider({ id: "ollama", baseUrl: "http://gpu:11434/v1", model: "qwen", defaultCost: 0, maxTokensField: "max_completion_tokens", fetch: f as unknown as typeof fetch });
+    expect(await p.complete(req)).toEqual({ text: "ab", model: "qwen", usage: { inputTokens: 3, outputTokens: 4, costUsd: 0 } });
+    const s = sent(f);
+    expect(s.headers.authorization).toBeUndefined();
+    expect(s.body.max_completion_tokens).toBe(100);
+    expect(s.body.max_tokens).toBeUndefined();
+  });
+
+  it("reprend le coût renvoyé par OpenRouter quand aucun tarif n'est fixé", async () => {
+    const f = mockFetch({ ...completion, usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.0042 } });
+    const p = new OpenAiCompatibleProvider({ id: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "k", model: "x/y", fetch: f as unknown as typeof fetch });
+    expect((await p.complete(req)).usage.costUsd).toBe(0.0042);
+  });
+
+  it("erreurs typées : HTTP, réponse vide, non JSON, serveur injoignable", async () => {
+    const mk = (f: unknown) => new OpenAiCompatibleProvider({ id: "vllm", baseUrl: "http://h/v1", model: "m", fetch: f as typeof fetch });
+    await expect(mk(mockFetch("quota", 429)).complete(req)).rejects.toMatchObject({ providerId: "vllm", status: 429 });
+    await expect(mk(mockFetch({ choices: [{ message: { content: "" }, finish_reason: "length" }] })).complete(req)).rejects.toThrow(/réponse vide \(finish_reason : length\)/);
+    await expect(mk(mockFetch("<html>")).complete(req)).rejects.toThrow(/non JSON/);
+    await expect(mk(async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }); }).complete(req)).rejects.toThrow(/\[vllm\] injoignable \(ECONNREFUSED\)/);
+    // Le message natif (qui peut contenir l'URL et ses identifiants) n'est jamais repris.
+    const leak = mk(async () => { throw new TypeError("Request cannot be constructed from a URL that includes credentials: http://u:motdepasse@h/v1"); });
+    await expect(leak.complete(req)).rejects.toThrow(/^\[vllm\] injoignable \(erreur réseau\)$/);
+    await expect(mk(mockFetch({ choices: [{ message: { content: '{"summary":"début' }, finish_reason: "length" }] })).complete(req)).rejects.toThrow(/réponse tronquée/);
+  });
+
+  it("une annulation n'est pas transformée en erreur de fournisseur", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const f = async () => { throw new DOMException("aborted", "AbortError"); };
+    const p = new OpenAiCompatibleProvider({ id: "x", baseUrl: "http://h", model: "m", fetch: f as unknown as typeof fetch });
+    await expect(p.complete({ ...req, signal: ac.signal })).rejects.toThrow(/aborted/);
+  });
+});
+
+describe("GeminiProvider (PRV-05)", () => {
+  it("appelle generateContent avec la clé en en-tête, ignore le raisonnement et compte ses jetons", async () => {
+    const f = mockFetch({
+      modelVersion: "gemini-2.5-flash-001",
+      candidates: [{ content: { parts: [{ text: "pensée", thought: true }, { text: "ré" }, { text: "ponse" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200, thoughtsTokenCount: 300 },
+    });
+    const p = new GeminiProvider({ apiKey: "gk", model: "gemini-2.5-flash", pricePerMTok: { input: 0.3, output: 2.5 }, fetch: f as unknown as typeof fetch });
+    const r = await p.complete(req);
+    expect(r).toEqual({ text: "réponse", model: "gemini-2.5-flash-001", usage: { inputTokens: 1000, outputTokens: 500, costUsd: 0.00155 } });
+    const s = sent(f);
+    expect(s.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
+    expect(s.url).not.toContain("gk");
+    expect(s.headers["x-goog-api-key"]).toBe("gk");
+    expect(s.body).toEqual({
+      systemInstruction: { parts: [{ text: "sys" }] },
+      contents: [{ role: "user", parts: [{ text: "hello" }] }],
+      generationConfig: { maxOutputTokens: 100 },
+    });
+  });
+
+  it("coût null sans tarifs ; erreurs HTTP, blocage et réponse vide", async () => {
+    const mk = (body: unknown, status = 200) => new GeminiProvider({ apiKey: "k", model: "m", fetch: mockFetch(body, status) as unknown as typeof fetch });
+    expect((await mk({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }).complete(req)).usage).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: null });
+    await expect(mk("RESOURCE_EXHAUSTED", 429).complete(req)).rejects.toThrow(/\[gemini\] HTTP 429/);
+    await expect(mk({ promptFeedback: { blockReason: "SAFETY" } }).complete(req)).rejects.toThrow(/bloquée : SAFETY/);
+    await expect(mk({ candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }] }).complete(req)).rejects.toThrow(/MAX_TOKENS/);
+    await expect(mk({ candidates: [{ content: { parts: [{ text: '{"summary":"dé' }] }, finishReason: "MAX_TOKENS" }] }).complete(req)).rejects.toThrow(/réponse tronquée/);
+  });
+});
+
+describe("buildProviders : nouveaux fournisseurs", () => {
+  const base = { PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64") };
+
+  it("active chaque fournisseur seulement quand clé, modèle et URL requis sont là", () => {
+    const order = "mistral,gemini,openai,openrouter,ollama,openai-compatible";
+    const partial = loadEnv({ ...base, PROVIDER_ORDER: order, OPENAI_API_KEY: "k", OPENROUTER_API_KEY: "k", OLLAMA_MODEL: "q", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1" });
+    expect(buildProviders(partial)).toEqual([]);
+    const full = loadEnv({
+      ...base, PROVIDER_ORDER: order,
+      MISTRAL_API_KEY: "k", GEMINI_API_KEY: "k", OPENAI_API_KEY: "k", OPENAI_MODEL: "gpt", OPENROUTER_API_KEY: "k", OPENROUTER_MODEL: "a/b",
+      OLLAMA_BASE_URL: "http://gpu:11434/v1", OLLAMA_MODEL: "q", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1", OPENAI_COMPAT_MODEL: "m",
+    });
+    expect(buildProviders(full).map((p) => p.id)).toEqual(order.split(","));
+  });
+
+  it("une clé saisie sur le site active le fournisseur et prime sur l'environnement", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    vi.stubGlobal("fetch", f);
+    try {
+      const env = loadEnv({ ...base, PROVIDER_ORDER: "mistral", MISTRAL_API_KEY: "env-key" });
+      const [p] = buildProviders(env, { mistralApiKey: "site-key" });
+      await p!.complete(req);
+      expect(sent(f).headers.authorization).toBe("Bearer site-key");
+      expect(sent(f).body.model).toBe("mistral-large-latest");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("l'ordre explicite remplace PROVIDER_ORDER", () => {
+    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "g" });
+    expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(buildProviders(env, {}, ["gemini", "claude-api"]).map((p) => p.id)).toEqual(["gemini", "claude-api"]);
+  });
+});
+
+describe("agentCredentials suit l'ordre du dépôt (PRV-08)", () => {
+  it("premier fournisseur Claude de l'ordre donné", () => {
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t" });
+    expect(agentCredentials(env)).toEqual({ oauthToken: "t" });
+    expect(agentCredentials(env, {}, ["gemini", "claude-api", "claude-subscription"])).toEqual({ apiKey: "k" });
+    expect(agentCredentials(env, {}, ["gemini"])).toBeUndefined();
+  });
+});
+
+describe("en-têtes supplémentaires des fournisseurs locaux (DOC-02)", () => {
+  it("transmet OLLAMA_EXTRA_HEADERS, par exemple le jeton Cloudflare Access", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    vi.stubGlobal("fetch", f);
+    try {
+      const env = loadEnv({
+        PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), PROVIDER_ORDER: "ollama",
+        OLLAMA_BASE_URL: "https://ollama.example.com/v1", OLLAMA_MODEL: "qwen",
+        OLLAMA_EXTRA_HEADERS: '{"CF-Access-Client-Id":"id","CF-Access-Client-Secret":"secret"}',
+      });
+      await buildProviders(env)[0]!.complete(req);
+      expect(sent(f).headers).toMatchObject({ "cf-access-client-id": "id", "cf-access-client-secret": "secret", "content-type": "application/json" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("OpenRouter : en-tête X-Title", () => {
+  it("envoie le nom ASCII de l'application, l'omet sinon (fetch refuse les caractères hors Latin-1)", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    vi.stubGlobal("fetch", f);
+    try {
+      const mk = (APP_NAME: string) =>
+        buildProviders(loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), APP_NAME, PROVIDER_ORDER: "openrouter", OPENROUTER_API_KEY: "k", OPENROUTER_MODEL: "a/b" }))[0]!;
+      await mk("Revuo").complete(req);
+      expect(sent(f).headers["x-title"]).toBe("Revuo");
+      f.mockClear();
+      await mk("Revuo – équipe").complete(req);
+      expect(sent(f).headers["x-title"]).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("en-têtes configurés : noms normalisés avant fusion", () => {
+  it("la clé API remplace un Authorization configuré, un Content-Type configuré remplace le défaut, sans doublon de casse", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    const p = new OpenAiCompatibleProvider({
+      id: "openai-compatible", baseUrl: "http://h/v1", model: "m", apiKey: "k",
+      headers: { Authorization: "Basic xyz", "Content-Type": "application/json; charset=utf-8", "CF-Access-Client-Id": "id" },
+      fetch: f as unknown as typeof fetch,
+    });
+    await p.complete(req);
+    expect(sent(f).headers).toEqual({ authorization: "Bearer k", "content-type": "application/json; charset=utf-8", "cf-access-client-id": "id" });
+  });
+});
+
+describe("URL de base avec paramètres", () => {
+  it("ajoute /chat/completions au chemin et garde la chaîne de requête", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    const p = new OpenAiCompatibleProvider({ id: "openai-compatible", baseUrl: "http://vllm:8000/v1/?tenant=revuo", model: "m", fetch: f as unknown as typeof fetch });
+    await p.complete(req);
+    expect(sent(f).url).toBe("http://vllm:8000/v1/chat/completions?tenant=revuo");
+  });
+});
+

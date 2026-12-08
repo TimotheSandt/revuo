@@ -15,8 +15,13 @@ try { fs.unlinkSync('/data/backup.sqlite'); } catch {}
 new DatabaseSync('/data/revuo.sqlite').exec(\"VACUUM INTO '/data/backup.sqlite'\");
 "
 out="backups/revuo-$(date +%Y%m%d-%H%M%S).sqlite"
-timeout 600 docker compose cp app:/data/backup.sqlite "$out"
-chmod 600 "$out"
+# Copie sous un nom temporaire, exclu de la rétention : une copie interrompue n'est jamais prise pour une sauvegarde.
+tmp="backups/.partielle.sqlite"
+trap 'rm -f "$tmp"' EXIT
+rm -f "$tmp"
+timeout 600 docker compose cp app:/data/backup.sqlite "$tmp"
+chmod 600 "$tmp"
+mv "$tmp" "$out"
 # Garde les 14 dernières sauvegardes
 ls -1t backups/revuo-*.sqlite | tail -n +15 | xargs -r rm --
 echo "Sauvegarde : $out"

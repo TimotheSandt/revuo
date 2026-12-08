@@ -83,11 +83,50 @@ Suites de la revue CodeRabbit de la PR #15 (jalon → dev, 14 remarques ; 13 cor
 
 Suites de la revue CodeRabbit de la PR #18 (dev → main, première revue de tout le code, 21 remarques : 19 corrigées, 2 maintenues sur le coût estimé de l’abonnement) : JSON du modèle lu en entier avant de chercher un bloc de code, un bloc dans une chaîne n'est plus pris pour l'enveloppe (`parseReviewOutput`, test) ; revues restées « running » marquées en échec au démarrage (`ReviewStore.failInterrupted`, test) ; livraison en échec oubliée pour pouvoir être redistribuée (`releaseDelivery`, test) ; mention `@app[bot]` retirée en entier et `@app-dev` ignoré (test) ; commentaire d'échec sans le message d'erreur brut (test) ; délai de 30 s sur chaque appel GitHub (`GITHUB_TIMEOUT_MS`, test) ; secrets de l'app GitHub écrits en une transaction (`SecretStore.setMany`, test) ; attente de 5 s sur un verrou SQLite (`openDb`) ; `PROVIDER_ORDER` ignore les propriétés héritées (test) ; chemins Git entre guillemets décodés (`unquoteGitPath`, test) ; diff incrémental omis signalé comme tel (test) ; clôture de suggestion adaptée aux backticks (test) ; recherche de l'agent qui saute un fichier hors budget (test) ; doc : directives SSH dans `sshd_config.d` vérifiées par `sshd -T`, restauration sans journal WAL obsolète, outils du mode agent ; verrou dans `backup.sh`.
 
+## M3 : autres fournisseurs
+
+### Lot « fournisseurs Mistral, Gemini, OpenAI et compatibles » (branche `feat/fournisseurs-openai`)
+Preuves avec un faux `fetch` uniquement : aucun appel réel (pas de clé ici). D'où « Partiel » dans FEATURES.md.
+| ID | Preuve |
+|---|---|
+| PRV-04 | `src/providers/openai-compatible.ts` `OpenAiCompatibleProvider` ; `buildProviders` id `mistral` (`https://api.mistral.ai/v1`, `MISTRAL_MODEL`). `tests/providers.test.ts` « OpenAiCompatibleProvider » : URL, `Authorization: Bearer`, messages système et utilisateur, coût calculé, erreurs typées (HTTP, vide, non JSON, injoignable), annulation conservée. |
+| PRV-05 | `src/providers/gemini.ts` `GeminiProvider` (`generateContent`, clé en en-tête `x-goog-api-key` jamais dans l'URL, parties de raisonnement exclues du texte mais comptées en sortie, blocage et réponse vide signalés). `tests/providers.test.ts` « GeminiProvider ». |
+| PRV-06 | ids `openai` (`max_completion_tokens`, `OPENAI_MODEL` obligatoire), `openrouter` (coût repris de `usage.cost` sans tarif fixé, en-tête `X-Title`), `openai-compatible` (URL libre). Tests : coût OpenRouter, activation seulement avec clé + modèle + URL. |
+| PRV-07 | ids `ollama` (`OLLAMA_BASE_URL`, clé facultative, coût 0) et `openai-compatible` pour vLLM. Test : sans clé, aucun en-tête `Authorization`. |
+| (config) | `src/providers/ids.ts` `PROVIDER_IDS` ; `PROVIDER_ORDER` refuse un identifiant inconnu au démarrage (`tests/env.test.ts`). `buildProviders(env, keys, order)` accepte un ordre explicite (base de PRV-08). Page Fournisseurs : 8 fournisseurs, modèle affiché, modèle ou URL manquants signalés, URL jamais réaffichée (`tests/web-settings.test.ts`). Doc : `docs/INSTALLATION.md` « Autres fournisseurs d'IA », `deploy/.env.example`. |
+
+Suites de la revue CodeRabbit de la PR #19 (4 remarques, toutes corrigées) : réponse tronquée (`finish_reason: length`, `finishReason: MAX_TOKENS`) traitée comme un échec pour passer au fournisseur suivant ; erreur réseau réduite au code système (`ECONNREFUSED`…), jamais le message natif qui peut contenir l'URL ; URL de fournisseur avec identifiants ou hors http(s) refusée au démarrage ; en-tête `X-Title` d'OpenRouter omis si `APP_NAME` n'est pas en ASCII. Tests correspondants dans `tests/providers.test.ts` et `tests/env.test.ts`.
+
+Changement de comportement : un identifiant inconnu dans `PROVIDER_ORDER` était ignoré, il bloque désormais le démarrage avec la liste des valeurs possibles.
+
+### Lot « ordre de repli par dépôt » (branche `feat/repli-par-depot`)
+| ID | Preuve |
+|---|---|
+| PRV-08 | Suites CodeRabbit de la PR #26 : `INSTALLATION.md` précise que l'ordre du dépôt remplace `PROVIDER_ORDER` pour l'activation et que l'agent prend le premier Claude disposant d'un identifiant. Migration 8 (`repo_settings.provider_order`, après la migration 7 `deliveries.done` venue de dev), `RepoSettings.providerOrder` (`src/review/settings.ts`), `ReviewService` passe l'ordre effectif à `providers(order)` et `agent(order)` pour la revue et les mentions, `agentCredentials(env, keys, order)`, formulaire `parseRepoForm` (identifiants validés, doublons refusés, vide = global) et page Dépôts (identifiants listés, non configurés signalés, alerte si aucun fournisseur de l'ordre n'est utilisable). `tests/web-settings.test.ts` : formulaire, pipeline (ordre global puis propre au dépôt, mode agent, mention), page ; `tests/providers.test.ts` « agentCredentials suit l'ordre du dépôt ». |
+
+### Lot « tunnels » (branche `docs/tunnels`)
+| ID | Preuve |
+|---|---|
+| DOC-02 | Suites CodeRabbit de la PR #27 (8 remarques, toutes corrigées) : ordre `openai-compatible` pour vLLM ; UFW vérifié (état, ordre des règles, test d'accès refusé) ; règle Tailscale par défaut remplacée, étiquettes attribuées ; filtrage avec état de Tailscale en dépannage ; politique Access créée avant de publier le tunnel ; Client ID complet sans suffixe ajouté ; en-têtes refusés par `fetch` rejetés au démarrage sans afficher la valeur ; noms d'en-tête normalisés en minuscules avant fusion (test « noms normalisés »). `docs/TUNNELS.md` (préparation d'Ollama et vLLM, Tailscale avec pare-feu et règle d'accès, Cloudflare Tunnel protégé par jeton de service Access, repli, dépannage), liens depuis `INSTALLATION.md`. Support : `OLLAMA_EXTRA_HEADERS` et `OPENAI_COMPAT_EXTRA_HEADERS` (`src/config/env.ts` `headersJson`, JSON validé, retours à la ligne et noms d'en-tête invalides refusés) transmis par `buildProviders` ; `tests/env.test.ts`, `tests/providers.test.ts` « en-têtes supplémentaires ». **Partiel** : procédures jamais suivies sur un vrai tunnel. |
+
+Suites de la revue CodeRabbit de la PR #29 (intégration de dev, 4 remarques : 3 corrigées, 1 reportée dans GAPS) : migrations `deliveries.done` et `provider_order` rejouables et colonnes vérifiées à chaque démarrage, pour une base créée avec l'ancienne numérotation du jalon 3 (`addColumnIfMissing`, test « migrations : base d'une branche du jalon 3 ») ; `deploy/backup.sh` copie sous un nom temporaire puis renomme, une copie interrompue n'entre jamais dans la rétention ; une mention en échec libère sa livraison pour qu'une redistribution la relance (test « signale l'échec dans la PR »).
+
+Suites de la revue CodeRabbit de la PR #30 (jalon 3 → dev, 5 remarques, toutes corrigées) : `TUNNELS.md` sans secret dans les lignes de commande (`read -rs`, `VLLM_API_KEY`, en-têtes `curl -H @-`), port 8000 de vLLM pour le pare-feu, la règle Tailscale et le tunnel, conteneur recréé après la configuration Cloudflare ; `OpenAiCompatibleProvider` ajoute `/chat/completions` au chemin de l'URL et garde ses paramètres (test « URL de base avec paramètres »).
+
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (147 tests verts), `npm run build` : tous sans erreur le 2026-12-02 (après les suites de #18 et la revue de #20).
-Fin du jalon 2 : depuis un clone propre de `milestone/m2-site` (1ef6bf8, après #16), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 137 tests verts) et `npm run build` passent sans erreur (Node 22.23, 2026-12-02).
+`npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 170 tests verts), `npm run build` : tous sans erreur le 2026-12-08, après intégration de `dev` (suites de #18 et #20) dans le jalon 3.
+Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
+Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 
 Démarrage réel du serveur compilé (`node dist/index.js`) vérifié lors du parcours Chromium des passkeys (M2). `npm run dev` : non vérifié (voir GAPS.md).
+
+## Notes de version du jalon 3
+- Nouveaux fournisseurs d'IA : Mistral, Google Gemini (offre gratuite), OpenAI, OpenRouter, Ollama et toute API compatible OpenAI (vLLM, LM Studio). Clés saisissables sur la page Fournisseurs ; modèles et URL dans `.env`.
+- Ordre de repli des fournisseurs par dépôt (page Dépôts) ; le mode agent prend le premier Claude disponible de cet ordre.
+- Guide `docs/TUNNELS.md` : joindre un modèle local par Tailscale ou Cloudflare Tunnel (jeton Access par `OLLAMA_EXTRA_HEADERS`).
+- Changements de comportement : un identifiant inconnu dans `PROVIDER_ORDER`, une URL de fournisseur avec identifiants ou des en-têtes invalides bloquent le démarrage avec un message clair ; une réponse tronquée par la limite de jetons passe au fournisseur suivant.
+- Migration 8 (`repo_settings.provider_order`, après la migration 7 `deliveries.done` venue de dev), appliquée automatiquement au démarrage.
+- Non vérifié : aucun appel réel aux nouveaux fournisseurs ni aux tunnels (voir GAPS.md).
 
 ## Fonctionnalités
 Voir [FEATURES.md](FEATURES.md).

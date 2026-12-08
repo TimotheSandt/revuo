@@ -39,12 +39,12 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 ## M3 : autres fournisseurs
 | ID | Fonctionnalité | Statut |
 |---|---|---|
-| PRV-04 | Mistral | Absent |
-| PRV-05 | Google Gemini (offre gratuite incluse) | Absent |
-| PRV-06 | OpenRouter et API compatibles OpenAI | Absent |
-| PRV-07 | Ollama / vLLM | Absent |
-| DOC-02 | Doc tunnel Tailscale et Cloudflare Tunnel | Absent |
-| PRV-08 | Ordre de repli configurable par dépôt | Absent |
+| PRV-04 | Mistral | Partiel |
+| PRV-05 | Google Gemini (offre gratuite incluse) | Partiel |
+| PRV-06 | OpenRouter et API compatibles OpenAI | Partiel |
+| PRV-07 | Ollama / vLLM | Partiel |
+| DOC-02 | Doc tunnel Tailscale et Cloudflare Tunnel | Partiel |
+| PRV-08 | Ordre de repli configurable par dépôt | Fait |
 
 ## M4 : dépôts externes
 | ID | Fonctionnalité | Statut |

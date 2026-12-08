@@ -31,7 +31,7 @@ Typage et lint sans erreur, tests ajoutés et verts, docs et STATUS à jour, com
 - `npm ci` · `npm run typecheck` · `npm run lint` · `npm test` · `npm run build`
 - Lancement local : `.env` à la racine (modèle : `deploy/.env.example`), puis `npm run dev`
 - Image : `docker build -f deploy/Dockerfile -t revuo .` ; production : `cd deploy && docker compose up -d --build`
-- Installation complète : `docs/INSTALLATION.md`
+- Installation complète : `docs/INSTALLATION.md` ; modèle local joint par tunnel : `docs/TUNNELS.md`
 
 ## Pièges
 - `node:sqlite` (Node intégré, expérimental) : pas de better-sqlite3.

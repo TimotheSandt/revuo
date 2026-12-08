@@ -171,3 +171,30 @@ describe("userPrompt : diff incrémental", () => {
     expect(userPrompt(ctx([]), [], 4_000)).toContain("(aucun changement de code)");
   });
 });
+
+describe("migrations : base d'une branche du jalon 3 antérieure à l'intégration de dev", () => {
+  it("ajoute deliveries.done et garde provider_order quand le numéro 7 désignait provider_order", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "revuo-mig-"));
+    try {
+      const path = join(dir, "revuo.sqlite");
+      const db = openDb(path);
+      // Ancienne numérotation : identifiant 6 = provider_order (fait), deliveries.done absente, identifiant 7 inconnu.
+      db.exec("ALTER TABLE deliveries DROP COLUMN done; DELETE FROM migrations WHERE id = 7");
+      db.prepare("INSERT INTO repo_settings (repo, provider_order) VALUES ('o/r', '[\"gemini\"]')").run();
+      db.close();
+      const again = openDb(path);
+      const cols = (t: string) => (again.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+      expect(cols("deliveries")).toContain("done");
+      expect(cols("repo_settings")).toContain("provider_order");
+      expect(again.prepare("SELECT provider_order FROM repo_settings").get()).toEqual({ provider_order: '["gemini"]' });
+      expect((again.prepare("SELECT max(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
+      again.close();
+      expect(() => openDb(path).close()).not.toThrow(); // rejouable
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

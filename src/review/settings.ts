@@ -13,6 +13,8 @@ export interface RepoSettings {
   instructions?: string;
   publishMode: PublishMode;
   reviewStrategy: ReviewStrategy;
+  /** Ordre de repli des fournisseurs (PRV-08). */
+  providerOrder: string[];
 }
 
 /** Surcharges enregistrées pour un dépôt ; `null` = valeur globale. */
@@ -24,6 +26,7 @@ export interface RepoOverrides {
   instructions: string | null;
   publishMode: PublishMode | null;
   reviewStrategy: ReviewStrategy | null;
+  providerOrder: string[] | null;
 }
 
 export function globalSettings(env: Env): RepoSettings {
@@ -35,6 +38,7 @@ export function globalSettings(env: Env): RepoSettings {
     instructions: env.REVIEW_INSTRUCTIONS,
     publishMode: env.REVIEW_MODE,
     reviewStrategy: env.REVIEW_STRATEGY,
+    providerOrder: env.PROVIDER_ORDER,
   };
 }
 
@@ -47,6 +51,7 @@ interface Row {
   instructions: string | null;
   publish_mode: string | null;
   review_strategy: string | null;
+  provider_order: string | null;
 }
 
 const toOverrides = (r: Row): RepoOverrides => ({
@@ -57,6 +62,7 @@ const toOverrides = (r: Row): RepoOverrides => ({
   instructions: r.instructions,
   publishMode: r.publish_mode as PublishMode | null,
   reviewStrategy: r.review_strategy as ReviewStrategy | null,
+  providerOrder: r.provider_order === null ? null : (JSON.parse(r.provider_order) as string[]),
 });
 
 /** Réglages par dépôt (WEB-05/06), clé = nom complet en minuscules. */
@@ -80,13 +86,14 @@ export class RepoSettingsStore {
     const json = (v: string[] | null) => (v === null ? null : JSON.stringify(v));
     this.db
       .prepare(
-        `INSERT INTO repo_settings (repo, enabled, allowed_authors, target_branches, language, instructions, publish_mode, review_strategy, updated_at)
-         VALUES (?,?,?,?,?,?,?,?, datetime('now'))
+        `INSERT INTO repo_settings (repo, enabled, allowed_authors, target_branches, language, instructions, publish_mode, review_strategy, provider_order, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?, datetime('now'))
          ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled, allowed_authors=excluded.allowed_authors,
            target_branches=excluded.target_branches, language=excluded.language, instructions=excluded.instructions,
-           publish_mode=excluded.publish_mode, review_strategy=excluded.review_strategy, updated_at=excluded.updated_at`,
+           publish_mode=excluded.publish_mode, review_strategy=excluded.review_strategy,
+           provider_order=excluded.provider_order, updated_at=excluded.updated_at`,
       )
-      .run(repo.toLowerCase(), o.enabled ? 1 : 0, json(o.allowedAuthors), json(o.targetBranches), o.language, o.instructions, o.publishMode, o.reviewStrategy);
+      .run(repo.toLowerCase(), o.enabled ? 1 : 0, json(o.allowedAuthors), json(o.targetBranches), o.language, o.instructions, o.publishMode, o.reviewStrategy, json(o.providerOrder));
   }
 
   reset(repo: string): void {
@@ -106,6 +113,7 @@ export class RepoSettingsStore {
       instructions: o.instructions ?? g.instructions,
       publishMode: o.publishMode ?? g.publishMode,
       reviewStrategy: o.reviewStrategy ?? g.reviewStrategy,
+      providerOrder: o.providerOrder ?? g.providerOrder,
     };
   }
 }

@@ -1,4 +1,55 @@
 import { z } from "zod";
+import { isProviderId, PROVIDER_IDS } from "../providers/ids.js";
+
+const price = z.coerce.number().nonnegative().optional();
+const urlOrUndefined = (v: string): URL | undefined => {
+  try {
+    return new URL(v);
+  } catch {
+    return undefined; // déjà signalé par .url()
+  }
+};
+/** URL d'un fournisseur : http(s), sans identifiant intégré (refusé par fetch ; utiliser la clé ou les en-têtes). */
+const optUrl = z
+  .string()
+  .trim()
+  .url()
+  .refine((v) => /^https?:$/.test(urlOrUndefined(v)?.protocol ?? "http:"), { message: "http ou https attendu" })
+  .refine((v) => !urlOrUndefined(v)?.username && !urlOrUndefined(v)?.password, {
+    message: "pas d'identifiant dans l'URL : utilisez la variable de clé ou d'en-têtes",
+  })
+  .optional();
+/** En-têtes supplémentaires en JSON (ex. jeton de service Cloudflare Access) : objet de chaînes, noms d'en-tête valides. */
+const headersJson = z
+  .string()
+  .optional()
+  .transform((v, ctx) => {
+    if (!v?.trim()) return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(v);
+    } catch {
+      ctx.addIssue({ code: "custom", message: 'JSON attendu, ex. {"CF-Access-Client-Id":"…"}' });
+      return z.NEVER;
+    }
+    const ok =
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.entries(parsed).every(([k, val]) => /^[A-Za-z0-9-]{1,100}$/.test(k) && typeof val === "string" && !/[\r\n]/.test(val));
+    if (!ok) {
+      ctx.addIssue({ code: "custom", message: "objet JSON de chaînes, noms d'en-tête en lettres, chiffres et tirets" });
+      return z.NEVER;
+    }
+    try {
+      new Headers(parsed as Record<string, string>); // refuse ce que fetch refuserait (NUL, caractères hors Latin-1…)
+    } catch {
+      // Message sans la valeur, qui peut être un secret.
+      ctx.addIssue({ code: "custom", message: "valeur d'en-tête refusée par fetch (caractère de contrôle ou hors Latin-1)" });
+      return z.NEVER;
+    }
+    return parsed as Record<string, string>;
+  });
 
 const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -23,11 +74,47 @@ const schema = z.object({
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
   CLAUDE_PRICE_INPUT_PER_MTOK: z.coerce.number().nonnegative().optional(),
   CLAUDE_PRICE_OUTPUT_PER_MTOK: z.coerce.number().nonnegative().optional(),
-  // Ordre de repli des fournisseurs
+  // Mistral (console.mistral.ai)
+  MISTRAL_API_KEY: z.string().min(1).optional(),
+  MISTRAL_MODEL: z.string().min(1).default("mistral-large-latest"),
+  MISTRAL_PRICE_INPUT_PER_MTOK: price,
+  MISTRAL_PRICE_OUTPUT_PER_MTOK: price,
+  // Google Gemini (aistudio.google.com, offre gratuite incluse)
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_MODEL: z.string().min(1).default("gemini-2.5-flash"),
+  GEMINI_PRICE_INPUT_PER_MTOK: price,
+  GEMINI_PRICE_OUTPUT_PER_MTOK: price,
+  // OpenAI (platform.openai.com) : modèle obligatoire pour activer le fournisseur
+  OPENAI_API_KEY: z.string().min(1).optional(),
+  OPENAI_MODEL: z.string().min(1).optional(),
+  OPENAI_PRICE_INPUT_PER_MTOK: price,
+  OPENAI_PRICE_OUTPUT_PER_MTOK: price,
+  // OpenRouter (openrouter.ai) : modèle obligatoire (ex. "mistralai/mistral-large"), coût lu dans la réponse
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_MODEL: z.string().min(1).optional(),
+  OPENROUTER_PRICE_INPUT_PER_MTOK: price,
+  OPENROUTER_PRICE_OUTPUT_PER_MTOK: price,
+  // Ollama : URL de l'API compatible OpenAI (ex. http://100.64.0.2:11434/v1 par Tailscale) et modèle
+  OLLAMA_BASE_URL: optUrl,
+  OLLAMA_MODEL: z.string().min(1).optional(),
+  OLLAMA_API_KEY: z.string().min(1).optional(),
+  // En-têtes ajoutés aux appels (JSON), ex. jeton de service Cloudflare Access (docs/TUNNELS.md)
+  OLLAMA_EXTRA_HEADERS: headersJson,
+  // Autre API compatible OpenAI (vLLM, LM Studio, hébergeur tiers) : URL, modèle, clé facultative
+  OPENAI_COMPAT_BASE_URL: optUrl,
+  OPENAI_COMPAT_MODEL: z.string().min(1).optional(),
+  OPENAI_COMPAT_API_KEY: z.string().min(1).optional(),
+  OPENAI_COMPAT_EXTRA_HEADERS: headersJson,
+  OPENAI_COMPAT_PRICE_INPUT_PER_MTOK: price,
+  OPENAI_COMPAT_PRICE_OUTPUT_PER_MTOK: price,
+  // Ordre de repli des fournisseurs (identifiants de PROVIDER_IDS, séparés par des virgules)
   PROVIDER_ORDER: z
     .string()
     .default("claude-subscription,claude-api")
-    .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean)),
+    .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean))
+    .refine((ids) => ids.every(isProviderId), {
+      message: `identifiant inconnu ; valeurs possibles : ${PROVIDER_IDS.join(", ")}`,
+    }),
   // Branches cibles relues ("*" = toutes), séparées par des virgules
   TARGET_BRANCHES: z
     .string()

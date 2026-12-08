@@ -20,7 +20,8 @@ export interface Logger {
 export interface ServiceDeps {
   env: Env;
   store: ReviewStore;
-  providers: () => Provider[];
+  /** Fournisseurs configurés, dans l'ordre donné (ordre du dépôt, PRV-08). */
+  providers: (order: readonly string[]) => Provider[];
   getApi: (installationId: number) => Promise<InstallationApi>;
   /** Identifiant de l'app (slug), connu une fois l'app créée. */
   botSlug: () => string | undefined;
@@ -29,7 +30,7 @@ export interface ServiceDeps {
   /** Réglages effectifs d'un dépôt (site) ; par défaut, les valeurs de l'environnement. */
   settings?: (repo: string) => RepoSettings;
   /** Relecteur du mode agent ; undefined si aucun identifiant Claude n'est disponible. */
-  agent?: () => Pick<AgentReviewer, "review"> | undefined;
+  agent?: (order: readonly string[]) => Pick<AgentReviewer, "review"> | undefined;
 }
 
 interface PullRequestPayload {
@@ -145,6 +146,8 @@ export class ReviewService {
           // Le détail (quota, authentification…) reste dans les journaux : le dépôt peut être public.
           .createIssueComment(repo, number, `⚠️ ${this.botName} n'a pas pu répondre. Le détail de l'erreur est dans les journaux du serveur.`)
           .catch(() => undefined);
+        // Propagée : la livraison n'est pas marquée traitée, une redistribution depuis GitHub relancera la mention.
+        throw e;
       }
     });
   }
@@ -178,8 +181,10 @@ export class ReviewService {
       // L'agent n'a que 60 % du délai : un agent trop lent laisse le temps au mode simple.
       const agentSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.floor(this.d.env.REVIEW_TIMEOUT_MS * AGENT_TIME_SHARE))]);
       const viaAgent =
-        s.reviewStrategy === "agent" ? await this.agentReview(api, repo, number, sha, { ...request, signal: agentSignal }, request.signal) : undefined;
-      const res = viaAgent ?? (await completeWithFallback(this.d.providers(), request));
+        s.reviewStrategy === "agent"
+          ? await this.agentReview(api, repo, number, sha, s.providerOrder, { ...request, signal: agentSignal }, request.signal)
+          : undefined;
+      const res = viaAgent ?? (await completeWithFallback(this.d.providers(s.providerOrder), request));
       if (!viaAgent) {
         for (const f of (res as Awaited<ReturnType<typeof completeWithFallback>>).failures) {
           this.d.log.warn({ provider: f.providerId, message: f.message }, "fournisseur en échec, repli");
@@ -213,10 +218,11 @@ export class ReviewService {
     repo: string,
     number: number,
     sha: string,
+    order: readonly string[],
     req: { system: string; user: string; signal: AbortSignal },
     overall: AbortSignal,
   ) {
-    const agent = this.d.agent?.();
+    const agent = this.d.agent?.(order);
     if (!agent) {
       this.d.log.warn({ repo, number }, "mode agent demandé sans identifiant Claude : mode simple");
       return undefined;
@@ -257,7 +263,7 @@ export class ReviewService {
     // Les réponses aux mentions sont tracées aussi : elles consomment le fournisseur (coûts, WEB-08).
     const id = this.d.store.begin(repo, number, ctx.pr.head.sha, "mention:question", true, "question")!;
     try {
-      const res = await completeWithFallback(this.d.providers(), {
+      const res = await completeWithFallback(this.d.providers(s.providerOrder), {
         system: questionSystemPrompt(opts),
         user: questionPrompt(ctx, question),
         maxTokens: 4000,

@@ -183,10 +183,15 @@ describe("ReviewService : mentions", () => {
   it("signale l'échec dans la PR au lieu de rester muet", async () => {
     const s = setup();
     s.complete.mockRejectedValueOnce(new Error("quota"));
-    await s.service.handle("issue_comment", "d1", commentEvent("@revuo ça va ?"));
+    await expect(s.service.handle("issue_comment", "d1", commentEvent("@revuo ça va ?"))).rejects.toThrow(/quota/);
     const body = (s.api.createIssueComment.mock.calls[0] as unknown as [string, number, string])[2];
     expect(body).toContain("n'a pas pu répondre");
     expect(body).not.toContain("quota"); // le détail de l'erreur n'est pas publié
+    // La livraison est libérée : sa redistribution, une fois le fournisseur rétabli, produit la réponse.
+    await s.service.handle("issue_comment", "d1", commentEvent("@revuo ça va ?"));
+    expect(s.complete).toHaveBeenCalledTimes(2);
+    expect(s.api.createIssueComment).toHaveBeenCalledTimes(2);
+    expect((s.api.createIssueComment.mock.calls[1] as unknown as [string, number, string])[2]).not.toContain("n'a pas pu répondre");
   });
 
   it("« @revuo[bot] relis » relance une revue (la mention est retirée en entier)", async () => {

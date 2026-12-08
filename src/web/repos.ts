@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { buildProviders, isProviderId, PROVIDER_IDS } from "../providers/index.js";
 import { globalSettings, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
 import { csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
+import { providerKeysFrom } from "./providers.js";
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -37,6 +39,9 @@ export function parseRepoForm(body: Record<string, unknown>): { overrides?: Repo
   if (pm !== "" && pm !== "comment" && pm !== "request-changes") errors.push("Mode de publication invalide.");
   const rs = str("review_strategy");
   if (rs !== "" && rs !== "simple" && rs !== "agent") errors.push("Mode de revue invalide.");
+  const order = list(str("provider_order").toLowerCase());
+  if (order.some((id) => !isProviderId(id))) errors.push(`Fournisseurs : identifiants possibles ${PROVIDER_IDS.join(", ")}.`);
+  else if (new Set(order).size !== order.length) errors.push("Fournisseurs : chaque identifiant une seule fois.");
   if (errors.length) return { errors };
   return {
     errors,
@@ -49,6 +54,7 @@ export function parseRepoForm(body: Record<string, unknown>): { overrides?: Repo
       instructions: instructions || null,
       publishMode: (pm || null) as PublishMode | null,
       reviewStrategy: (rs || null) as ReviewStrategy | null,
+      providerOrder: order.length ? order : null,
     },
   };
 }
@@ -98,7 +104,8 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       `<tr><th>Langue</th><td>${esc(gs.language)}</td></tr>` +
       `<tr><th>Consignes</th><td>${gs.instructions ? `<pre>${esc(gs.instructions)}</pre>` : '<span class="muted">aucune</span>'}</td></tr>` +
       `<tr><th>Publication</th><td>${esc(PUBLISH_LABELS[gs.publishMode])}</td></tr>` +
-      `<tr><th>Mode de revue</th><td>${esc(STRATEGY_LABELS[gs.reviewStrategy])}</td></tr></table></div>`;
+      `<tr><th>Mode de revue</th><td>${esc(STRATEGY_LABELS[gs.reviewStrategy])}</td></tr>` +
+      `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.join(" → "))}</td></tr></table></div>`;
     return render(reply, "Dépôts", body, req);
   });
 
@@ -121,6 +128,8 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const gs = g();
     const raw = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
     const v = (x: string | null | undefined, k?: string) => esc((k && form ? raw(k) : x) ?? "");
+    // Fournisseurs utilisables maintenant (clé, modèle et URL présents), quel que soit l'ordre.
+    const configured = buildProviders(deps.env, providerKeysFrom(deps.secrets), PROVIDER_IDS).map((p) => p.id);
     const opt = (val: string, label: string, cur: string) => `<option value="${val}"${val === cur ? " selected" : ""}>${esc(label)}</option>`;
     const body =
       notice +
@@ -146,6 +155,10 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       opt("simple", STRATEGY_LABELS.simple, (form ? raw("review_strategy") : o?.reviewStrategy) ?? "") +
       opt("agent", STRATEGY_LABELS.agent, (form ? raw("review_strategy") : o?.reviewStrategy) ?? "") +
       `</select><p class="muted">Le mode agent exige un identifiant Claude (abonnement ou clé API) ; sinon, ou en cas d'échec, la revue repasse en mode simple.</p>` +
+      `<label for="provider_order">Ordre des fournisseurs (repli sur le suivant en cas d'échec), séparés par des espaces ou des virgules</label>` +
+      `<input id="provider_order" name="provider_order" size="60" value="${v(o?.providerOrder?.join(" "), "provider_order")}" placeholder="${esc(gs.providerOrder.join(" "))}">` +
+      `<p class="muted">Identifiants : ${PROVIDER_IDS.map((id) => `<code>${id}</code>${configured.includes(id) ? "" : " (non configuré)"}`).join(", ")}. ` +
+      `Un fournisseur non configuré est sauté.</p>` +
       `<p><button type="submit">Enregistrer</button></p></form>` +
       (o
         ? `<form method="post" action="/app/repos/${esc(repo)}/reset">${csrfField(csrf)}<button type="submit" class="secondary">Revenir aux valeurs globales</button></form>`
@@ -167,7 +180,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     if (!overrides) return editPage(req, reply, repo, store.get(repo), `<p class="error">${errors.map(esc).join("<br>")}</p>`, 400, body);
     store.save(repo, overrides);
     req.log.info({ repo, login: (req as AuthedRequest).session.login }, "réglages du dépôt enregistrés");
-    return editPage(req, reply, repo, store.get(repo), `<p class="ok">Réglages enregistrés.</p>`);
+    const usable = buildProviders(deps.env, providerKeysFrom(deps.secrets), store.effective(repo).providerOrder);
+    const warn = usable.length
+      ? ""
+      : `<p class="error">Aucun fournisseur de cet ordre n'est configuré : les revues de ce dépôt échoueront.</p>`;
+    return editPage(req, reply, repo, store.get(repo), `<p class="ok">Réglages enregistrés.</p>${warn}`);
   });
 
   app.post("/app/repos/:owner/:name/reset", { preHandler: ctx.requireAuth }, async (req, reply) => {

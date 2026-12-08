@@ -42,10 +42,10 @@ if (interrupted > 0) app.log.warn({ count: interrupted }, "revues interrompues a
 holder.service = new ReviewService({
   env,
   store: reviewStore,
-  providers: () => buildProviders(env, providerKeysFrom(secrets)),
+  providers: (order) => buildProviders(env, providerKeysFrom(secrets), order),
   settings: (repo) => repoSettings.effective(repo),
-  agent: () => {
-    const creds = agentCredentials(env, providerKeysFrom(secrets));
+  agent: (order) => {
+    const creds = agentCredentials(env, providerKeysFrom(secrets), order);
     if (!creds) return undefined;
     return new AgentReviewer({ ...creds, model: env.CLAUDE_MODEL, workDir: join(env.DATA_DIR, "claude-agent-home") });
   },
@@ -57,7 +57,7 @@ holder.service = new ReviewService({
 if (env.WEB_ALLOWED_LOGINS.length === 0) app.log.warn("WEB_ALLOWED_LOGINS est vide : personne ne peut se connecter au site");
 if (env.ALLOWED_AUTHORS.length === 0) app.log.warn("ALLOWED_AUTHORS est vide : seuls les dépôts dont les auteurs sont réglés sur le site seront relus");
 if (buildProviders(env, providerKeysFrom(secrets)).length === 0) {
-  app.log.warn("Aucun fournisseur d'IA configuré : page Fournisseurs du site, ou ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN");
+  app.log.warn("Aucun fournisseur d'IA configuré : clé (et modèle s'il en faut) d'un fournisseur de PROVIDER_ORDER, dans .env ou page Fournisseurs du site");
 }
 
 await app.listen({ port: env.PORT, host: "0.0.0.0" });
