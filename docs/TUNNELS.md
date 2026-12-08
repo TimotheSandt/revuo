@@ -28,7 +28,14 @@ Les revues passent par Internet en clair seulement si vous le voulez : les deux 
    Windows ou macOS : variables d'environnement utilisateur `OLLAMA_CONTEXT_LENGTH` et `OLLAMA_HOST`, puis redémarrer Ollama.
 3. Vérifiez en local : `curl http://localhost:11434/v1/models` liste le modèle.
 
-vLLM : lancez-le avec une clé, `vllm serve <modèle> --api-key <clé-longue> --max-model-len 32768`, et mettez la même clé dans `OPENAI_COMPAT_API_KEY`.
+vLLM : lancez-le avec une clé lue dans l'environnement, pour qu'elle n'apparaisse ni dans la liste des processus ni dans l'historique du shell, et mettez la même clé dans `OPENAI_COMPAT_API_KEY` :
+```bash
+read -rs VLLM_API_KEY && export VLLM_API_KEY   # saisie masquée ; vLLM lit cette variable
+vllm serve <modèle> --max-model-len 32768 --host 127.0.0.1 --port 8000
+```
+Pour l'option A (Tailscale), remplacez `--host 127.0.0.1` par l'adresse Tailscale de la machine (`--host 100.x.y.z`) ; pour l'option B, gardez `127.0.0.1`.
+
+**Ports** : les exemples ci-dessous utilisent le port d'Ollama, 11434. Pour vLLM, remplacez-le partout par 8000 (règles du pare-feu, règle d'accès Tailscale, service du tunnel Cloudflare, URL).
 
 ## Option A : Tailscale
 1. **Sur la machine locale** : installez Tailscale (tailscale.com/download) et connectez-vous. Notez son adresse : `tailscale ip -4` (forme `100.x.y.z`).
@@ -84,10 +91,12 @@ Protégez l'URL **avant** de la publier : sinon Ollama est accessible à tous en
 3. **Tunnel, sur la machine locale** : installez `cloudflared` (developers.cloudflare.com, « Downloads »). « Networks » → « Tunnels » → « Create a tunnel » (type Cloudflared), nommez-le `revuo-ollama`, copiez la commande d'installation proposée et lancez-la (elle installe le service avec son jeton).
 4. Dans le tunnel, « Public hostname » : sous-domaine `ollama`, domaine `example.com`, service `HTTP` → `localhost:11434`. Ici Ollama reste sur `127.0.0.1`, n'ajoutez pas `OLLAMA_HOST`.
    - Ollama refuse les requêtes dont l'en-tête `Host` n'est pas local : dans « Additional application settings » → « HTTP Settings », mettez « HTTP Host Header » à `localhost:11434`.
-5. Vérifiez qu'une requête sans jeton est refusée et qu'avec il passe :
+5. Vérifiez qu'une requête sans jeton est refusée et qu'avec il passe. Le secret est saisi sans écho et passé à `curl` par un fichier d'en-têtes lu sur l'entrée standard, jamais dans la ligne de commande :
    ```bash
    curl -i https://ollama.example.com/v1/models                       # 403 ou page de connexion
-   curl -H "CF-Access-Client-Id: <id>" -H "CF-Access-Client-Secret: <secret>" https://ollama.example.com/v1/models
+   read -rs CF_SECRET
+   printf 'CF-Access-Client-Id: <id>\nCF-Access-Client-Secret: %s\n' "$CF_SECRET" | curl -H @- https://ollama.example.com/v1/models
+   unset CF_SECRET
    ```
 6. **Dans `deploy/.env` du VPS** (même `<id>`, complet, que dans le `curl` ci-dessus) :
    ```env
@@ -97,6 +106,10 @@ Protégez l'URL **avant** de la publier : sinon Ollama est accessible à tous en
    PROVIDER_ORDER=ollama,claude-api
    ```
    `OLLAMA_EXTRA_HEADERS` est un objet JSON sur une ligne ; ces valeurs sont des secrets (fichier `.env` en `chmod 600`, jamais dans le dépôt).
+7. Appliquez la configuration : le conteneur ne relit `.env` qu'à sa création.
+   ```bash
+   cd deploy && docker compose up -d   # recrée le conteneur app avec la nouvelle configuration
+   ```
 
 ## Repli quand la machine locale est éteinte
 Une revue appelée pendant que votre machine dort échoue sur `ollama` (« injoignable », ou HTTP 502/530 avec Cloudflare) et passe au fournisseur suivant de l'ordre. Mettez donc toujours un fournisseur distant derrière (`PROVIDER_ORDER=ollama,claude-api`, ou par dépôt sur la page **Dépôts**). Le délai de revue `REVIEW_TIMEOUT_MS` (5 min par défaut) couvre aussi un modèle local lent : s'il est dépassé, la revue échoue sans repli.

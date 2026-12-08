@@ -111,8 +111,10 @@ Changement de comportement : un identifiant inconnu dans `PROVIDER_ORDER` était
 
 Suites de la revue CodeRabbit de la PR #29 (intégration de dev, 4 remarques : 3 corrigées, 1 reportée dans GAPS) : migrations `deliveries.done` et `provider_order` rejouables et colonnes vérifiées à chaque démarrage, pour une base créée avec l'ancienne numérotation du jalon 3 (`addColumnIfMissing`, test « migrations : base d'une branche du jalon 3 ») ; `deploy/backup.sh` copie sous un nom temporaire puis renomme, une copie interrompue n'entre jamais dans la rétention ; une mention en échec libère sa livraison pour qu'une redistribution la relance (test « signale l'échec dans la PR »).
 
+Suites de la revue CodeRabbit de la PR #30 (jalon 3 → dev, 5 remarques, toutes corrigées) : `TUNNELS.md` sans secret dans les lignes de commande (`read -rs`, `VLLM_API_KEY`, en-têtes `curl -H @-`), port 8000 de vLLM pour le pare-feu, la règle Tailscale et le tunnel, conteneur recréé après la configuration Cloudflare ; `OpenAiCompatibleProvider` ajoute `/chat/completions` au chemin de l'URL et garde ses paramètres (test « URL de base avec paramètres »).
+
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 169 tests verts), `npm run build` : tous sans erreur le 2026-12-08, après intégration de `dev` (suites de #18 et #20) dans le jalon 3.
+`npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 170 tests verts), `npm run build` : tous sans erreur le 2026-12-08, après intégration de `dev` (suites de #18 et #20) dans le jalon 3.
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
 Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 
