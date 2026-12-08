@@ -38,6 +38,16 @@ describe("OwnershipStore (USR-02)", () => {
     expect(o.ownerOfRepo("autre/projet")).toBeUndefined();
   });
 
+  it("compte GitHub renommé : nouveau nom enregistré, propriétaire conservé", () => {
+    const db = openDb(":memory:");
+    const o = new OwnershipStore(db);
+    const alice = addUser(db, "alice");
+    o.record(5, "acme", "alice");
+    expect(o.ownerOf(5, "Acme-Corp")).toBe(alice);
+    expect(o.get(5)?.accountLogin).toBe("acme-corp");
+    expect(o.ownerOfRepo("acme-corp/r")).toBe(alice);
+  });
+
   it("un choix d'administrateur n'est jamais remplacé, même « instance »", () => {
     const db = openDb(":memory:");
     const o = new OwnershipStore(db);
@@ -158,6 +168,14 @@ describe("site : cloisonnement par compte (USR-02)", () => {
     expect((await t.bob.get("/app/repos")).body).not.toContain("Bob/projet");
     const bad = await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "999" });
     expect(bad.statusCode).toBe(400);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "" })).statusCode).toBe(400);
+    // Propriétaire suspendu : affiché et sélectionné, renvoyé tel quel sans erreur.
+    t.db.prepare("UPDATE users SET status='suspended' WHERE login='timothe'").run();
+    t.db.prepare("UPDATE users SET role='admin' WHERE login='timothe'").run();
+    const after = await t.admin.get("/app/admin/users");
+    expect(after.body).toMatch(/<option value="\d+" selected>timothe \(inactif\)<\/option>/);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: String(t.id("timothe")) })).statusCode).toBe(200);
+    expect((await t.admin.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: "instance" })).body).toContain("rattachée à l&#39;instance");
     // Un membre ne peut pas changer de propriétaire.
     expect((await t.bob.post("/app/admin/installations/2", { _csrf: csrfOf(page.body), owner: String(t.id("bob")) })).statusCode).toBe(403);
   });

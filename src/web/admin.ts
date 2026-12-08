@@ -78,8 +78,11 @@ export function registerAdminPages(app: FastifyInstance, ctx: WebContext): void 
     const active = users.list().filter((u) => u.status === "active" && !users.envOrphan(u));
     const rows = all
       .map((i) => {
+        // Propriétaire devenu inactif : il reste affiché et sélectionné, sinon le formulaire enverrait « Instance » sans qu'on le choisisse.
+        const current = i.ownerId !== null && !active.some((u) => u.id === i.ownerId) ? users.byId(i.ownerId) : undefined;
         const opts =
-          `<option value="">Instance (administrateurs)</option>` +
+          `<option value="instance"${i.ownerId === null ? " selected" : ""}>Instance (administrateurs)</option>` +
+          (current ? `<option value="${current.id}" selected>${esc(current.login)} (inactif)</option>` : "") +
           active.map((u) => `<option value="${u.id}"${u.id === i.ownerId ? " selected" : ""}>${esc(u.login)}</option>`).join("");
         return (
           `<tr><td><a href="https://github.com/${esc(i.accountLogin)}">${esc(i.accountLogin)}</a></td><td>` +
@@ -99,8 +102,10 @@ export function registerAdminPages(app: FastifyInstance, ctx: WebContext): void 
     const r = req as AuthedRequest;
     const inst = ctx.ownership.get(Number((req.params as { id: string }).id));
     const raw = String((req.body as { owner?: unknown }).owner ?? "");
-    const owner = raw === "" ? null : users.byId(Number(raw));
-    if (!inst || (raw !== "" && (!owner || owner.status !== "active" || users.envOrphan(owner)))) {
+    const owner = raw === "instance" ? null : /^\d+$/.test(raw) ? users.byId(Number(raw)) : undefined;
+    // Le propriétaire actuel peut être renvoyé tel quel même s'il est devenu inactif ; un nouveau propriétaire doit être actif.
+    const valid = owner === null || (owner !== undefined && (owner.id === inst?.ownerId || (owner.status === "active" && !users.envOrphan(owner))));
+    if (!inst || !valid) {
       return render(reply, "Comptes", page(r, `<p class="error">Installation ou compte invalide.</p>`), req, { status: 400 });
     }
     ctx.ownership.assign(inst.id, owner?.id ?? null);

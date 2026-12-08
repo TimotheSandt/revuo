@@ -95,7 +95,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       }
     }
     // Installations vues ici sans webhook (app installée avant les comptes) : rattachées par le nom du compte.
-    for (const r of installed) if (r.installationId !== undefined && !ctx.ownership.get(r.installationId)) ctx.ownership.record(r.installationId, r.fullName.split("/")[0]!);
+    // Installation inconnue, ou compte GitHub renommé depuis : enregistrée sous son nom actuel (propriétaire conservé).
+    for (const r of installed) {
+      const account = r.fullName.split("/")[0]!;
+      if (r.installationId !== undefined && ctx.ownership.get(r.installationId)?.accountLogin !== account.toLowerCase()) ctx.ownership.record(r.installationId, account);
+    }
     installed = installed.filter((r) => ctx.canSeeRepo(req, r.fullName));
     const saved = new Map([...store.all()].filter(([k]) => ctx.canSeeRepo(req, k)));
     const names = new Map<string, { fullName: string; installed: boolean; private: boolean }>();
