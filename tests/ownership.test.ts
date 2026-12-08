@@ -5,6 +5,8 @@ import type { InstallationApi } from "../src/github/app.js";
 import { loadEnv } from "../src/config/env.js";
 import { ReviewService } from "../src/review/service.js";
 import { ReviewStore } from "../src/review/store.js";
+import { RepoSettingsStore } from "../src/review/settings.js";
+import { parseRepoForm } from "../src/web/repos.js";
 import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
@@ -78,14 +80,15 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
       reactToComment: vi.fn(async () => undefined),
     };
     const complete = vi.fn(async () => ({ text: '{"summary":"ok","verdict":"comment","findings":[]}', model: "m", usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } }));
-    const svc = new ReviewService({
+    const deps: ConstructorParameters<typeof ReviewService>[0] = {
       env, store, ownership,
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       providers: () => [{ id: "fake", complete }],
       getApi: async () => api as unknown as InstallationApi,
       botSlug: () => "revuo",
-    });
-    return { db, svc, store, ownership };
+    };
+    const svc = new ReviewService(deps);
+    return { db, env, svc, store, ownership, deps };
   }
 
   it("événement installation : rattachement puis suppression ; la revue porte le propriétaire", async () => {
@@ -101,6 +104,18 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
     expect(t.store.list({ limit: 10, offset: 0, scope: { ownerId: alice + 1 } }).total).toBe(0);
     await t.svc.handle("installation", "d3", { action: "deleted", installation: { id: 9, account: { login: "acme" } }, sender: { login: "alice" } });
     expect(t.ownership.get(9)).toBeUndefined();
+  });
+
+  it("auteur retiré de la liste pendant l'attente dans la file : revue abandonnée", async () => {
+    const t = setup();
+    const repoSettings = new RepoSettingsStore(t.db, t.env);
+    const svc = new ReviewService({ ...t.deps, settings: (r) => repoSettings.effective(r) });
+    await svc.reviewPull(4, "zed/r", 2, "pull_request:opened", false);
+    expect(t.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()).toEqual({ n: 1 });
+    // La liste du dépôt ne contient plus alice : sa PR encore en file n'est pas relue.
+    repoSettings.save("zed/r", { ...parseRepoForm({ enabled: "on", allowed_authors: "bob" }).overrides! });
+    await svc.reviewPull(4, "zed/r", 3, "pull_request:synchronize", false);
+    expect(t.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()).toEqual({ n: 1 });
   });
 
   it("installation inconnue : créée à la volée, revue rattachée à l'instance", async () => {

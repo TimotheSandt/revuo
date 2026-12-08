@@ -40,8 +40,9 @@ describe("AuthorStore (USR-05)", () => {
     const bob = t.add("bob");
     const ownership = new OwnershipStore(t.db);
     const settings = new RepoSettingsStore(t.db, t.env);
+    const authorOf = new Map<number, string>();
     const api = {
-      getPull: vi.fn(async (_r: string, n: number) => ({ number: n, title: "T", body: "", draft: false, state: "open", user: { login: "x", type: "User" }, base: { ref: "main" }, head: { sha: "s" + n, ref: "f" } })),
+      getPull: vi.fn(async (_r: string, n: number) => ({ number: n, title: "T", body: "", draft: false, state: "open", user: { login: authorOf.get(n) ?? "x", type: "User" }, base: { ref: "main" }, head: { sha: "s" + n, ref: "f" } })),
       getDiff: vi.fn(async () => DIFF), compareDiff: vi.fn(async () => DIFF), getFile: vi.fn(async () => undefined), listTree: vi.fn(async () => []),
       createReview: vi.fn(async () => ({ id: 1 })), createIssueComment: vi.fn(), reactToComment: vi.fn(),
     };
@@ -55,6 +56,7 @@ describe("AuthorStore (USR-05)", () => {
     });
     let n = 0;
     const pr = (author: string) =>
+      authorOf.set(n + 1, author) &&
       svc.handle("pull_request", `d${++n}`, {
         action: "opened", installation: { id: 3 }, repository: { full_name: "bob/projet" },
         pull_request: { number: n, draft: false, user: { login: author, type: "User" }, base: { ref: "main" }, head: { sha: "s" + n } },
