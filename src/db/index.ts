@@ -3,7 +3,16 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { decrypt, encrypt } from "../config/crypto.js";
 
-const MIGRATIONS: string[] = [
+/** Migration : SQL, ou fonction pour une étape qui doit vérifier l'état de la base. */
+type Migration = string | ((db: DatabaseSync) => void);
+
+/** Ajoute une colonne si elle manque (migration rejouable sans erreur). */
+function addColumnIfMissing(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+const MIGRATIONS: Migration[] = [
   `CREATE TABLE secrets (
      name TEXT PRIMARY KEY,
      value_encrypted TEXT NOT NULL,
@@ -86,23 +95,37 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE reviews ADD COLUMN kind TEXT NOT NULL DEFAULT 'review';
    CREATE INDEX idx_reviews_started ON reviews(started_at)`,
   `ALTER TABLE repo_settings ADD COLUMN review_strategy TEXT`,
+  // done = 0 : livraison en cours de traitement ; oubliée au redémarrage si le processus s'est arrêté avant la fin.
+  (db) => addColumnIfMissing(db, "deliveries", "done", "INTEGER NOT NULL DEFAULT 1"),
   // PRV-08 : ordre de repli des fournisseurs propre au dépôt (tableau JSON d'identifiants), NULL = PROVIDER_ORDER.
-  `ALTER TABLE repo_settings ADD COLUMN provider_order TEXT`,
+  (db) => addColumnIfMissing(db, "repo_settings", "provider_order", "TEXT"),
+];
+
+/**
+ * Colonnes vérifiées à chaque démarrage. Une base créée par une branche du jalon 3 antérieure à l'intégration de dev
+ * a enregistré `provider_order` sous l'identifiant 6, désormais pris par `deliveries.done` : cet identifiant étant marqué fait,
+ * `deliveries.done` n'aurait jamais été ajoutée.
+ */
+const REQUIRED_COLUMNS: [table: string, column: string, definition: string][] = [
+  ["deliveries", "done", "INTEGER NOT NULL DEFAULT 1"],
+  ["repo_settings", "provider_order", "TEXT"],
 ];
 
 export function openDb(path: string): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
+  // Attente d'un verrou en écriture (ex. CLI reset-mfa pendant que le serveur écrit) au lieu d'un échec immédiat.
+  const db = new DatabaseSync(path, { timeout: 5_000 });
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec("CREATE TABLE IF NOT EXISTS migrations (id INTEGER PRIMARY KEY)");
   const done = new Set(
     (db.prepare("SELECT id FROM migrations").all() as { id: number }[]).map((r) => r.id),
   );
-  MIGRATIONS.forEach((sql, id) => {
+  MIGRATIONS.forEach((step, id) => {
     if (done.has(id)) return;
     db.exec("BEGIN");
     try {
-      db.exec(sql);
+      if (typeof step === "string") db.exec(step);
+      else step(db);
       db.prepare("INSERT INTO migrations (id) VALUES (?)").run(id);
       db.exec("COMMIT");
     } catch (e) {
@@ -110,6 +133,7 @@ export function openDb(path: string): DatabaseSync {
       throw e;
     }
   });
+  for (const [table, column, definition] of REQUIRED_COLUMNS) addColumnIfMissing(db, table, column, definition);
   return db;
 }
 
@@ -127,6 +151,18 @@ export class SecretStore {
          ON CONFLICT(name) DO UPDATE SET value_encrypted = excluded.value_encrypted, updated_at = datetime('now')`,
       )
       .run(name, encrypt(value, this.masterKey));
+  }
+
+  /** Écrit plusieurs secrets ensemble : tous ou aucun (ex. identifiants de l'app GitHub). */
+  setMany(entries: Record<string, string>): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [name, value] of Object.entries(entries)) this.set(name, value);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   delete(name: string): void {

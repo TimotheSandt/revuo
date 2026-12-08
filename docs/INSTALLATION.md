@@ -34,12 +34,13 @@ ufw --force enable
 apt update && apt -y upgrade && apt -y install unattended-upgrades fail2ban git
 exit
 ```
-Reconnectez-vous avec `ssh vous@IP_DU_VPS`, vérifiez que `sudo -v` fonctionne, puis coupez la connexion root et par mot de passe :
+Reconnectez-vous avec `ssh vous@IP_DU_VPS`, vérifiez que `sudo -v` fonctionne, puis coupez la connexion root et par mot de passe. Sur Ubuntu, les fichiers de `/etc/ssh/sshd_config.d/` sont lus avant `sshd_config` et la première valeur lue l'emporte : le réglage va donc dans un fichier de ce dossier dont le nom passe en premier.
 ```bash
-sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/; s/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-sudo systemctl restart ssh
+printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-revuo.conf
+sudo sshd -t && sudo systemctl restart ssh
+sudo sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '
 ```
-Gardez votre session ouverte et testez une seconde connexion avant de la fermer.
+Les trois lignes affichées doivent valoir `no`. Gardez votre session ouverte et testez une seconde connexion avant de la fermer.
 
 ## 4. Installer Docker
 ```bash
@@ -148,7 +149,7 @@ docker compose exec app node dist/cli/reset-mfa.js VOTRE_LOGIN
 | Sauvegarder | `./backup.sh` (fichier dans `backups/`, à copier hors du serveur) |
 | Cron quotidien | `0 3 * * * cd /home/vous/revuo/deploy && ./backup.sh` |
 
-Restaurer : `docker compose down`, remplacer `/data/revuo.sqlite` dans le volume par la sauvegarde (même `MASTER_KEY`), `docker compose up -d`.
+Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sqlite-wal` et `/data/revuo.sqlite-shm` s'ils existent (journal de l'ancienne base, qui serait sinon rejoué sur la sauvegarde), remplacer `/data/revuo.sqlite` par la sauvegarde (même `MASTER_KEY`), et enfin `docker compose up -d`.
 
 ## Dépannage
 | Symptôme | Piste |
@@ -169,5 +170,5 @@ Restaurer : `docker compose down`, remplacer `/data/revuo.sqlite` dans le volume
 - Aucun secret dans les dépôts surveillés : tout est dans `deploy/.env` (droits 600) et la base chiffrée (AES-256-GCM).
 - Site : connexion GitHub réservée à `WEB_ALLOWED_LOGINS`, second facteur obligatoire (TOTP ou passkey), sessions de `SESSION_TTL_HOURS` heures (12 par défaut) dont seule l'empreinte est en base, jetons CSRF, limitation des tentatives (20 par IP et 10 par compte par quart d'heure ; l'adresse client n'est lue dans `X-Forwarded-For` qu'à travers les proxys listés dans `TRUST_PROXY`, par défaut adresses locales et privées : si un autre proxy public précède Caddy, ajoutez son adresse), CSP stricte.
 - La toute première inscription TOTP se fait juste après la connexion GitHub : faites-la vous-même dès l'installation, sinon quiconque prendrait votre compte GitHub pourrait inscrire son propre facteur.
-- Le contenu des PR est traité comme une donnée non fiable par le prompt, et le modèle n'a accès à aucun outil.
+- Le contenu des PR est traité comme une donnée non fiable par le prompt. En mode simple, le modèle n'a accès à aucun outil. En mode agent, il n'a que trois outils de lecture du dépôt relu (`list_files`, `read_file`, `search`, bornés en volume et en temps) ; les outils intégrés du SDK (shell, écriture, web) sont désactivés (`tools: []`, à confirmer au premier essai réel, voir `docs/GAPS.md`).
 - Ne relisez que des auteurs de confiance : `ALLOWED_AUTHORS` existe pour cela.

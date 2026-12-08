@@ -9,7 +9,7 @@ Service auto-hébergé de revue de code par IA pour GitHub. Une GitHub App relit
 4. Les secrets (clé privée de l'app, secret des webhooks, clés d'IA) restent sur le serveur, chiffrés en base ; rien n'est ajouté aux dépôts surveillés.
 
 ## État
-Jalons 1 à 3 terminés : serveur et app GitHub, site de configuration protégé (connexion GitHub, TOTP, passkeys), et fournisseurs d'IA au choix avec repli par dépôt (Claude par abonnement ou clé API, Mistral, Gemini, OpenAI, OpenRouter, Ollama, vLLM). Voir [docs/STATUS.md](docs/STATUS.md) pour l'état prouvé et [docs/JALONS.md](docs/JALONS.md) pour la suite (dépôts externes par mail).
+Jalons 1 à 3 livrés et testés hors ligne : serveur et app GitHub, site de configuration protégé (connexion GitHub, TOTP, passkeys), et fournisseurs d'IA au choix avec repli par dépôt (Claude par abonnement ou clé API, Mistral, Gemini, OpenAI, OpenRouter, Ollama, vLLM). Restent à valider en conditions réelles : l'installation sur un vrai VPS (DOC-01) et les appels réels aux fournisseurs (PRV-02 à PRV-07), d'où leur statut « Partiel ». Voir [docs/STATUS.md](docs/STATUS.md) pour l'état prouvé et [docs/JALONS.md](docs/JALONS.md) pour la suite (dépôts externes par mail).
 
 ## Installation
 Guide complet, du VPS vide au service en ligne : [docs/INSTALLATION.md](docs/INSTALLATION.md).
