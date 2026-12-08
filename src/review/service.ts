@@ -146,6 +146,8 @@ export class ReviewService {
           // Le détail (quota, authentification…) reste dans les journaux : le dépôt peut être public.
           .createIssueComment(repo, number, `⚠️ ${this.botName} n'a pas pu répondre. Le détail de l'erreur est dans les journaux du serveur.`)
           .catch(() => undefined);
+        // Propagée : la livraison n'est pas marquée traitée, une redistribution depuis GitHub relancera la mention.
+        throw e;
       }
     });
   }

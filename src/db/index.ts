@@ -3,7 +3,16 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { decrypt, encrypt } from "../config/crypto.js";
 
-const MIGRATIONS: string[] = [
+/** Migration : SQL, ou fonction pour une étape qui doit vérifier l'état de la base. */
+type Migration = string | ((db: DatabaseSync) => void);
+
+/** Ajoute une colonne si elle manque (migration rejouable sans erreur). */
+function addColumnIfMissing(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+const MIGRATIONS: Migration[] = [
   `CREATE TABLE secrets (
      name TEXT PRIMARY KEY,
      value_encrypted TEXT NOT NULL,
@@ -87,9 +96,19 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_reviews_started ON reviews(started_at)`,
   `ALTER TABLE repo_settings ADD COLUMN review_strategy TEXT`,
   // done = 0 : livraison en cours de traitement ; oubliée au redémarrage si le processus s'est arrêté avant la fin.
-  `ALTER TABLE deliveries ADD COLUMN done INTEGER NOT NULL DEFAULT 1`,
+  (db) => addColumnIfMissing(db, "deliveries", "done", "INTEGER NOT NULL DEFAULT 1"),
   // PRV-08 : ordre de repli des fournisseurs propre au dépôt (tableau JSON d'identifiants), NULL = PROVIDER_ORDER.
-  `ALTER TABLE repo_settings ADD COLUMN provider_order TEXT`,
+  (db) => addColumnIfMissing(db, "repo_settings", "provider_order", "TEXT"),
+];
+
+/**
+ * Colonnes vérifiées à chaque démarrage. Une base créée par une branche du jalon 3 antérieure à l'intégration de dev
+ * a enregistré `provider_order` sous l'identifiant 6, désormais pris par `deliveries.done` : cet identifiant étant marqué fait,
+ * `deliveries.done` n'aurait jamais été ajoutée.
+ */
+const REQUIRED_COLUMNS: [table: string, column: string, definition: string][] = [
+  ["deliveries", "done", "INTEGER NOT NULL DEFAULT 1"],
+  ["repo_settings", "provider_order", "TEXT"],
 ];
 
 export function openDb(path: string): DatabaseSync {
@@ -101,11 +120,12 @@ export function openDb(path: string): DatabaseSync {
   const done = new Set(
     (db.prepare("SELECT id FROM migrations").all() as { id: number }[]).map((r) => r.id),
   );
-  MIGRATIONS.forEach((sql, id) => {
+  MIGRATIONS.forEach((step, id) => {
     if (done.has(id)) return;
     db.exec("BEGIN");
     try {
-      db.exec(sql);
+      if (typeof step === "string") db.exec(step);
+      else step(db);
       db.prepare("INSERT INTO migrations (id) VALUES (?)").run(id);
       db.exec("COMMIT");
     } catch (e) {
@@ -113,6 +133,7 @@ export function openDb(path: string): DatabaseSync {
       throw e;
     }
   });
+  for (const [table, column, definition] of REQUIRED_COLUMNS) addColumnIfMissing(db, table, column, definition);
   return db;
 }
 
