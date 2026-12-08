@@ -46,6 +46,8 @@ export class GeminiProvider implements Provider {
     // Les parties « thought » (raisonnement) ne font pas partie de la réponse.
     const text = (cand?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
     if (!text) throw new ProviderError(this.id, `réponse vide (finishReason : ${cand?.finishReason ?? "inconnu"})`);
+    // Réponse coupée par la limite de jetons : JSON incomplet, le fournisseur suivant doit être essayé.
+    if (cand?.finishReason === "MAX_TOKENS") throw new ProviderError(this.id, "réponse tronquée (limite de jetons atteinte)");
     const u = json.usageMetadata ?? {};
     const i = u.promptTokenCount ?? 0;
     // Les jetons de raisonnement sont facturés comme des jetons de sortie.

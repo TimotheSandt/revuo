@@ -47,6 +47,18 @@ describe("GitHubClient", () => {
     await expect(c.request(1, "POST", "/x", { body: {} })).rejects.toBeInstanceOf(GitHubError);
   });
 
+  it("abandonne un appel sans réponse après le délai", async () => {
+    const f = vi.fn(
+      (_u: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason))),
+    );
+    const c = new GitHubClient({ appId: "1", privateKey, fetch: f as unknown as typeof fetch, timeoutMs: 50 });
+    const t0 = Date.now();
+    await expect(c.appRequest("/app")).rejects.toThrow();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(f.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
   it("getFile renvoie undefined sur 404", async () => {
     const f = vi.fn(async (url: string | URL | Request) => {
       if (String(url).endsWith("/access_tokens")) return json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);

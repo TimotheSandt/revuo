@@ -39,9 +39,14 @@ const app = buildServer({
   onWebhook: (e) => holder.service!.handle(e.event, e.deliveryId, e.payload),
 });
 
+const reviewStore = new ReviewStore(db);
+// Revues interrompues par l'arrêt précédent : en échec, pour que leurs commits redeviennent relisibles.
+const interrupted = reviewStore.failInterrupted();
+if (interrupted > 0) app.log.warn({ count: interrupted }, "revues interrompues au dernier arrêt, marquées en échec");
+
 holder.service = new ReviewService({
   env,
-  store: new ReviewStore(db),
+  store: reviewStore,
   providers: (order, ownerId) => credentials.providers(ownerId, order),
   settings: (repo) => repoSettings.effective(repo, { allowedAuthors: authors.defaultFor(ownership.ownerOfRepo(repo) ?? null) }),
   agent: (order, ownerId) => {

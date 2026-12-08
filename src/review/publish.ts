@@ -18,7 +18,12 @@ function commentBody(f: Finding, file: DiffFile | undefined): string {
   const lines = [`${ICON[f.severity] ?? ""} **${f.title}** _(${f.severity})_`, "", f.body];
   const line = file?.lines.find((l) => l.newLine === f.line);
   // Une suggestion GitHub remplace la ligne commentée : seulement pour une ligne ajoutée.
-  if (f.suggestion !== undefined && line?.kind === "add") lines.push("", "```suggestion", f.suggestion, "```");
+  if (f.suggestion !== undefined && line?.kind === "add") {
+    // Clôture plus longue que toute suite de backticks de la suggestion, sinon le bloc se ferme trop tôt.
+    const longest = Math.max(0, ...(f.suggestion.match(/`+/g) ?? []).map((r) => r.length));
+    const fence = "`".repeat(Math.max(3, longest + 1));
+    lines.push("", `${fence}suggestion`, f.suggestion, fence);
+  }
   return lines.join("\n");
 }
 

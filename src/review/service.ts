@@ -96,10 +96,17 @@ export class ReviewService {
       this.d.log.info({ deliveryId }, "livraison déjà traitée");
       return;
     }
-    if (event === "installation") return this.onInstallation(payload as InstallationPayload);
-    if (event === "pull_request") return this.onPullRequest(payload as PullRequestPayload);
-    if (event === "issue_comment" || event === "pull_request_review_comment") {
-      return this.onComment(payload as CommentPayload);
+    try {
+      if (event === "installation") this.onInstallation(payload as InstallationPayload);
+      else if (event === "pull_request") await this.onPullRequest(payload as PullRequestPayload);
+      else if (event === "issue_comment" || event === "pull_request_review_comment") {
+        await this.onComment(payload as CommentPayload);
+      }
+      this.d.store.completeDelivery(deliveryId);
+    } catch (e) {
+      // Échec : la livraison n'est pas marquée traitée, une redistribution depuis GitHub la relance.
+      this.d.store.releaseDelivery(deliveryId);
+      throw e;
     }
   }
 
@@ -153,7 +160,7 @@ export class ReviewService {
     const slug = this.d.botSlug();
     if (number === undefined || !slug) return;
     if (p.comment.user.type === "Bot" || p.comment.user.login.toLowerCase() === `${slug}[bot]`) return;
-    const mention = new RegExp(`(^|[^\\w@])@${slug.replace(/[^\w-]/g, "")}(\\[bot\\])?\\b`, "i");
+    const mention = new RegExp(`(^|[^\\w@])@${slug.replace(/[^\w-]/g, "")}(?:\\[bot\\])?(?![\\w-])`, "i");
     if (!mention.test(p.comment.body)) return;
     const repo = p.repository.full_name;
     this.ownerOf(p.installation.id, repo);
@@ -178,8 +185,11 @@ export class ReviewService {
       } catch (e) {
         this.d.log.error({ err: e, repo, number }, "échec de la réponse à la mention");
         await api
-          .createIssueComment(repo, number, `⚠️ ${this.botName} n'a pas pu répondre : ${e instanceof Error ? e.message : "erreur inconnue"}`)
+          // Le détail (quota, authentification…) reste dans les journaux : le dépôt peut être public.
+          .createIssueComment(repo, number, `⚠️ ${this.botName} n'a pas pu répondre. Le détail de l'erreur est dans les journaux du serveur.`)
           .catch(() => undefined);
+        // Propagée : la livraison n'est pas marquée traitée, une redistribution depuis GitHub relancera la mention.
+        throw e;
       }
     });
   }

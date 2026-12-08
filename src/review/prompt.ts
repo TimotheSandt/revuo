@@ -47,7 +47,11 @@ export function userPrompt(ctx: PullContext, previous: FindingRecord[], maxDiffC
     out.push(
       `\n## Changements depuis la dernière revue (${ctx.incremental.since.slice(0, 7)})\n` +
         "Concentre ta revue sur ces changements ; le diff complet ci-dessous sert de contexte.\n" +
-        `${inc.text || "(aucun changement de code)"}`,
+        (inc.text ||
+          (inc.omitted.length
+            ? "(diff incrémental non inclus : il dépasse le budget ou ne contient que des binaires)"
+            : "(aucun changement de code)")) +
+        (inc.omitted.length ? `\nFichiers modifiés non inclus ici : ${inc.omitted.join(", ")}` : ""),
     );
   }
 

@@ -95,12 +95,15 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
     const data = (await res.json()) as {
       id: number; slug: string; pem: string; webhook_secret: string; client_id: string; client_secret: string;
     };
-    deps.secrets.set("github_app_id", String(data.id));
-    deps.secrets.set("github_app_slug", data.slug);
-    deps.secrets.set("github_app_pem", data.pem);
-    deps.secrets.set("github_webhook_secret", data.webhook_secret);
-    deps.secrets.set("github_client_id", data.client_id);
-    deps.secrets.set("github_client_secret", data.client_secret);
+    // Une seule transaction : une interruption laisse la configuration complète ou absente, jamais à moitié.
+    deps.secrets.setMany({
+      github_app_id: String(data.id),
+      github_app_slug: data.slug,
+      github_app_pem: data.pem,
+      github_webhook_secret: data.webhook_secret,
+      github_client_id: data.client_id,
+      github_client_secret: data.client_secret,
+    });
     return reply.redirect(`https://github.com/apps/${encodeURIComponent(data.slug)}/installations/new`);
   });
 }

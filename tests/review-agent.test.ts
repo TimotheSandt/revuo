@@ -59,10 +59,30 @@ describe("RepoReader : lecture confinée au dépôt", () => {
     const api = { listTree: vi.fn(async () => Object.keys(sizes)), getFile: vi.fn(async (_r: string, p: string) => "x".repeat(sizes[p]!)) };
     const r = new RepoReader(api, "o/r", "s");
     await r.readFile("a");
-    await expect(r.readFile("b")).rejects.toThrow(/budget de lecture insuffisant/);
+    expect(await r.readFile("b")).toMatch(/^Lecture refusée : budget de lecture insuffisant pour b/);
     expect(await r.readFile("c")).toContain("xxxx"); // tient dans le reste du budget
     expect(await r.readFile("a")).toContain("xxxx"); // déjà en cache
     expect(api.getFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("une recherche saute un fichier hors budget au lieu d'échouer", async () => {
+    const files: Record<string, string> = { "a.ts": "foo ici", "package-lock.json": "x".repeat(READER_LIMITS.totalReadChars + 1), "z.ts": "foo là" };
+    const api = { listTree: vi.fn(async () => Object.keys(files)), getFile: vi.fn(async (_r: string, p: string) => files[p]) };
+    const out = await new RepoReader(api, "o/r", "s").search("foo");
+    expect(out).toContain("a.ts:1: foo ici");
+    expect(out).toContain("z.ts:1: foo là");
+    expect(out).toContain("non lus, budget de lecture insuffisant : package-lock.json");
+  });
+
+  it("budget épuisé : la recherche lit encore les fichiers en cache, sans nouveau téléchargement", async () => {
+    const files: Record<string, string> = { "a.ts": "rien", "z.ts": "needle" + "x".repeat(READER_LIMITS.totalReadChars - 6) };
+    const api = { listTree: vi.fn(async () => Object.keys(files)), getFile: vi.fn(async (_r: string, p: string) => files[p]) };
+    const r = new RepoReader(api, "o/r", "s");
+    await r.readFile("z.ts"); // remplit exactement le budget
+    const out = await r.search("needle");
+    expect(out).toContain("z.ts:1: needle");
+    expect(out).toContain("non lus, budget de lecture insuffisant : a.ts");
+    expect(api.getFile).toHaveBeenCalledTimes(1);
   });
 
   it("une ligne seule trop longue est tronquée et la reprise avance", async () => {

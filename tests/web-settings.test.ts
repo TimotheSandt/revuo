@@ -224,7 +224,7 @@ describe("clés des fournisseurs (WEB-09)", () => {
   });
 
   it("liste les nouveaux fournisseurs avec leur modèle, sans réafficher l'URL (PRV-04..07)", async () => {
-    const { app, clock, secrets, env } = makeApp({ PROVIDER_ORDER: "gemini,openai", OPENAI_COMPAT_BASE_URL: "http://user:motdepasse@vllm:8000/v1" });
+    const { app, clock, secrets, env } = makeApp({ PROVIDER_ORDER: "gemini,openai", OPENAI_COMPAT_BASE_URL: "http://vllm-interne:8000/v1" });
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/providers");
@@ -232,7 +232,7 @@ describe("clés des fournisseurs (WEB-09)", () => {
     expect(page.body).toContain("gemini-2.5-flash");
     expect(page.body).toContain("absent, renseigner <code>OPENAI_MODEL</code>");
     expect(page.body).toContain("absent, renseigner <code>OPENAI_COMPAT_MODEL</code>");
-    expect(page.body).not.toContain("motdepasse");
+    expect(page.body).not.toContain("vllm-interne");
     await b.post("/app/providers/gemini", { _csrf: csrfOf(page.body), key: "fausse-cle-gemini" });
     expect(providerKeysFrom(secrets)).toEqual({ geminiApiKey: "fausse-cle-gemini" });
     // OpenAI reste inactif tant que OPENAI_MODEL manque.
