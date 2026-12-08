@@ -108,10 +108,19 @@ Changement de comportement : un identifiant inconnu dans `PROVIDER_ORDER` était
 | DOC-02 | Suites CodeRabbit de la PR #27 (8 remarques, toutes corrigées) : ordre `openai-compatible` pour vLLM ; UFW vérifié (état, ordre des règles, test d'accès refusé) ; règle Tailscale par défaut remplacée, étiquettes attribuées ; filtrage avec état de Tailscale en dépannage ; politique Access créée avant de publier le tunnel ; Client ID complet sans suffixe ajouté ; en-têtes refusés par `fetch` rejetés au démarrage sans afficher la valeur ; noms d'en-tête normalisés en minuscules avant fusion (test « noms normalisés »). `docs/TUNNELS.md` (préparation d'Ollama et vLLM, Tailscale avec pare-feu et règle d'accès, Cloudflare Tunnel protégé par jeton de service Access, repli, dépannage), liens depuis `INSTALLATION.md`. Support : `OLLAMA_EXTRA_HEADERS` et `OPENAI_COMPAT_EXTRA_HEADERS` (`src/config/env.ts` `headersJson`, JSON validé, retours à la ligne et noms d'en-tête invalides refusés) transmis par `buildProviders` ; `tests/env.test.ts`, `tests/providers.test.ts` « en-têtes supplémentaires ». **Partiel** : procédures jamais suivies sur un vrai tunnel. |
 
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (137 tests verts), `npm run build` : tous sans erreur le 2026-12-02.
-Fin du jalon 2 : depuis un clone propre de `milestone/m2-site` (1ef6bf8, après #16), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 137 tests verts) et `npm run build` passent sans erreur (Node 22.23, 2026-12-02).
+`npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts), `npm run build` : tous sans erreur le 2026-12-02.
+Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
+Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 
 Démarrage réel du serveur compilé (`node dist/index.js`) vérifié lors du parcours Chromium des passkeys (M2). `npm run dev` : non vérifié (voir GAPS.md).
+
+## Notes de version du jalon 3
+- Nouveaux fournisseurs d'IA : Mistral, Google Gemini (offre gratuite), OpenAI, OpenRouter, Ollama et toute API compatible OpenAI (vLLM, LM Studio). Clés saisissables sur la page Fournisseurs ; modèles et URL dans `.env`.
+- Ordre de repli des fournisseurs par dépôt (page Dépôts) ; le mode agent prend le premier Claude disponible de cet ordre.
+- Guide `docs/TUNNELS.md` : joindre un modèle local par Tailscale ou Cloudflare Tunnel (jeton Access par `OLLAMA_EXTRA_HEADERS`).
+- Changements de comportement : un identifiant inconnu dans `PROVIDER_ORDER`, une URL de fournisseur avec identifiants ou des en-têtes invalides bloquent le démarrage avec un message clair ; une réponse tronquée par la limite de jetons passe au fournisseur suivant.
+- Migration 7 (`repo_settings.provider_order`), appliquée automatiquement au démarrage.
+- Non vérifié : aucun appel réel aux nouveaux fournisseurs ni aux tunnels (voir GAPS.md).
 
 ## Fonctionnalités
 Voir [FEATURES.md](FEATURES.md).
