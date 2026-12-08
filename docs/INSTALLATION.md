@@ -34,12 +34,13 @@ ufw --force enable
 apt update && apt -y upgrade && apt -y install unattended-upgrades fail2ban git
 exit
 ```
-Reconnectez-vous avec `ssh vous@IP_DU_VPS`, vérifiez que `sudo -v` fonctionne, puis coupez la connexion root et par mot de passe :
+Reconnectez-vous avec `ssh vous@IP_DU_VPS`, vérifiez que `sudo -v` fonctionne, puis coupez la connexion root et par mot de passe. Sur Ubuntu, les fichiers de `/etc/ssh/sshd_config.d/` sont lus avant `sshd_config` et la première valeur lue l'emporte : le réglage va donc dans un fichier de ce dossier dont le nom passe en premier.
 ```bash
-sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/; s/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-sudo systemctl restart ssh
+printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-revuo.conf
+sudo sshd -t && sudo systemctl restart ssh
+sudo sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '
 ```
-Gardez votre session ouverte et testez une seconde connexion avant de la fermer.
+Les trois lignes affichées doivent valoir `no`. Gardez votre session ouverte et testez une seconde connexion avant de la fermer.
 
 ## 4. Installer Docker
 ```bash
@@ -79,7 +80,7 @@ Reportez les deux valeurs générées, puis renseignez :
 - Avec les deux, `PROVIDER_ORDER` fixe l'ordre : si le premier échoue (quota, panne), le suivant prend le relais.
 
 ### Autres fournisseurs d'IA
-Chaque fournisseur s'active quand sa clé (dans `.env` ou sur le site) et, s'il en faut, son modèle et son URL sont renseignés, **et** qu'il figure dans `PROVIDER_ORDER`. Identifiants possibles : `claude-subscription`, `claude-api`, `mistral`, `gemini`, `openai`, `openrouter`, `ollama`, `openai-compatible` ; un identifiant mal orthographié empêche le démarrage.
+Chaque fournisseur s'active quand sa clé (dans `.env` ou sur le site) et, s'il en faut, son modèle et son URL sont renseignés, **et** qu'il figure dans l'ordre utilisé pour le dépôt : l'ordre propre au dépôt (page **Dépôts**) s'il en a un, sinon `PROVIDER_ORDER`. Identifiants possibles : `claude-subscription`, `claude-api`, `mistral`, `gemini`, `openai`, `openrouter`, `ollama`, `openai-compatible` ; un identifiant mal orthographié empêche le démarrage.
 
 | Fournisseur | Où obtenir la clé | Variables |
 |---|---|---|
@@ -98,7 +99,7 @@ PROVIDER_ORDER=gemini,claude-api
 ```
 - Tarifs (facultatifs, pour le suivi des coûts) : `<FOURNISSEUR>_PRICE_INPUT_PER_MTOK` et `<FOURNISSEUR>_PRICE_OUTPUT_PER_MTOK` en USD par million de jetons (`MISTRAL_`, `GEMINI_`, `OPENAI_`, `OPENROUTER_`, `OPENAI_COMPAT_`). Sans tarif, OpenRouter reprend le coût renvoyé dans sa réponse ; Ollama compte 0 ; les autres affichent un coût inconnu.
 - Le mode de revue « agent » reste réservé à Claude : avec un autre fournisseur, la revue se fait en mode simple.
-- Ordre propre à un dépôt : page **Dépôts** du site, champ « Ordre des fournisseurs » (vide = `PROVIDER_ORDER`). Exemple : un modèle local gratuit pour un dépôt personnel, Claude pour un dépôt de travail. Le mode agent prend le premier fournisseur Claude de cet ordre.
+- Ordre propre à un dépôt : page **Dépôts** du site, champ « Ordre des fournisseurs » (vide = `PROVIDER_ORDER`). Exemple : un modèle local gratuit pour un dépôt personnel, Claude pour un dépôt de travail. Le mode agent prend le premier fournisseur Claude de cet ordre qui dispose d'un identifiant.
 - Pour joindre un Ollama ou un vLLM qui tourne chez vous depuis le VPS (Tailscale ou Cloudflare Tunnel) : voir [TUNNELS.md](TUNNELS.md).
 - Un modèle local doit avoir un contexte assez long pour le diff et les fichiers liés (32 000 jetons ou plus conseillés) : avec Ollama, réglez `num_ctx` dans un Modelfile ou `OLLAMA_CONTEXT_LENGTH`, sinon le début du prompt est tronqué sans erreur.
 
@@ -164,7 +165,7 @@ Chaque compte ne voit que ses dépôts, son historique et ses coûts ; les admin
 | Sauvegarder | `./backup.sh` (fichier dans `backups/`, à copier hors du serveur) |
 | Cron quotidien | `0 3 * * * cd /home/vous/revuo/deploy && ./backup.sh` |
 
-Restaurer : `docker compose down`, remplacer `/data/revuo.sqlite` dans le volume par la sauvegarde (même `MASTER_KEY`), `docker compose up -d`.
+Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sqlite-wal` et `/data/revuo.sqlite-shm` s'ils existent (journal de l'ancienne base, qui serait sinon rejoué sur la sauvegarde), remplacer `/data/revuo.sqlite` par la sauvegarde (même `MASTER_KEY`), et enfin `docker compose up -d`.
 
 ## Dépannage
 | Symptôme | Piste |
@@ -173,9 +174,9 @@ Restaurer : `docker compose down`, remplacer `/data/revuo.sqlite` dans le volume
 | Livraison en 503 | App non configurée : refaites l'étape 8 |
 | Aucune revue, log « auteur non autorisé » | Ajoutez le login aux auteurs autorisés (page **Dépôts**) ; pour les dépôts de l'instance, `ALLOWED_AUTHORS` puis `docker compose up -d` |
 | Revue en échec « aucun identifiant d'IA utilisable pour ce compte » | Le propriétaire du dépôt doit enregistrer une clé (page **Fournisseurs**), ou ses limites du mois sont atteintes (page **Partages**) |
-| Log « Aucun fournisseur d'IA configuré » | Renseignez une clé (et le modèle s'il en faut) d'un fournisseur présent dans `PROVIDER_ORDER` |
+| Log « Aucun fournisseur d'IA configuré » | Aucun fournisseur de `PROVIDER_ORDER` n'est utilisable : renseignez une clé (et le modèle s'il en faut). Les dépôts qui ont leur propre ordre (page **Dépôts**) ne dépendent pas de `PROVIDER_ORDER` |
 | « Configuration invalide : PROVIDER_ORDER… identifiant inconnu » | Corrigez l'orthographe : identifiants listés dans la section « Autres fournisseurs d'IA » |
-| Revue en échec « [ollama] injoignable » | Le serveur local ou le tunnel est coupé, ou `OLLAMA_BASE_URL` est faux : [TUNNELS.md](TUNNELS.md), section Dépannage |
+| Revue en échec « [ollama] injoignable (…) » | Le serveur local ou le tunnel est coupé, ou `OLLAMA_BASE_URL` est faux : [TUNNELS.md](TUNNELS.md), section Dépannage |
 | Revue échoue avec le jeton d'abonnement | Jeton expiré ou quota atteint : régénérez-le ou ajoutez la clé API en repli |
 | Connexion au site : « Ce compte GitHub n'est pas autorisé » | Ajoutez le login dans `ADMIN_LOGINS` ou `WEB_ALLOWED_LOGINS`, ou passez `SIGNUP_MODE` à `approval`, puis `docker compose up -d` |
 | Connexion au site : « Compte en attente » | Un administrateur valide le compte dans **Comptes** |
@@ -187,6 +188,6 @@ Restaurer : `docker compose down`, remplacer `/data/revuo.sqlite` dans le volume
 - Aucun secret dans les dépôts surveillés : tout est dans `deploy/.env` (droits 600) et la base chiffrée (AES-256-GCM).
 - Site : connexion GitHub réservée aux comptes de `.env` et aux comptes validés (`SIGNUP_MODE`), second facteur obligatoire (TOTP ou passkey), sessions de `SESSION_TTL_HOURS` heures (12 par défaut) dont seule l'empreinte est en base, jetons CSRF, limitation des tentatives (20 par IP et 10 par compte par quart d'heure ; l'adresse client n'est lue dans `X-Forwarded-For` qu'à travers les proxys listés dans `TRUST_PROXY`, par défaut adresses locales et privées : si un autre proxy public précède Caddy, ajoutez son adresse), CSP stricte.
 - La toute première inscription TOTP se fait juste après la connexion GitHub : faites-la vous-même dès l'installation, sinon quiconque prendrait votre compte GitHub pourrait inscrire son propre facteur.
-- Le contenu des PR est traité comme une donnée non fiable par le prompt, et le modèle n'a accès à aucun outil.
+- Le contenu des PR est traité comme une donnée non fiable par le prompt. En mode simple, le modèle n'a accès à aucun outil. En mode agent, il n'a que trois outils de lecture du dépôt relu (`list_files`, `read_file`, `search`, bornés en volume et en temps) ; les outils intégrés du SDK (shell, écriture, web) sont désactivés (`tools: []`, à confirmer au premier essai réel, voir `docs/GAPS.md`).
 - Ne relisez que des auteurs de confiance : les auteurs autorisés (page **Dépôts**, `ALLOWED_AUTHORS` pour l'instance) existent pour cela.
 - Un compte validé fait appeler l'IA avec ses propres identifiants : en mode `open`, n'importe quel compte GitHub peut s'inscrire et installer l'app. Préférez `approval` sur une instance publique.

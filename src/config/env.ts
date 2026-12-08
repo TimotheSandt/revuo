@@ -2,7 +2,23 @@ import { z } from "zod";
 import { isProviderId, PROVIDER_IDS } from "../providers/ids.js";
 
 const price = z.coerce.number().nonnegative().optional();
-const optUrl = z.string().trim().url().optional();
+const urlOrUndefined = (v: string): URL | undefined => {
+  try {
+    return new URL(v);
+  } catch {
+    return undefined; // déjà signalé par .url()
+  }
+};
+/** URL d'un fournisseur : http(s), sans identifiant intégré (refusé par fetch ; utiliser la clé ou les en-têtes). */
+const optUrl = z
+  .string()
+  .trim()
+  .url()
+  .refine((v) => /^https?:$/.test(urlOrUndefined(v)?.protocol ?? "http:"), { message: "http ou https attendu" })
+  .refine((v) => !urlOrUndefined(v)?.username && !urlOrUndefined(v)?.password, {
+    message: "pas d'identifiant dans l'URL : utilisez la variable de clé ou d'en-têtes",
+  })
+  .optional();
 /** En-têtes supplémentaires en JSON (ex. jeton de service Cloudflare Access) : objet de chaînes, noms d'en-tête valides. */
 const headersJson = z
   .string()
@@ -23,6 +39,13 @@ const headersJson = z
       Object.entries(parsed).every(([k, val]) => /^[A-Za-z0-9-]{1,100}$/.test(k) && typeof val === "string" && !/[\r\n]/.test(val));
     if (!ok) {
       ctx.addIssue({ code: "custom", message: "objet JSON de chaînes, noms d'en-tête en lettres, chiffres et tirets" });
+      return z.NEVER;
+    }
+    try {
+      new Headers(parsed as Record<string, string>); // refuse ce que fetch refuserait (NUL, caractères hors Latin-1…)
+    } catch {
+      // Message sans la valeur, qui peut être un secret.
+      ctx.addIssue({ code: "custom", message: "valeur d'en-tête refusée par fetch (caractère de contrôle ou hors Latin-1)" });
       return z.NEVER;
     }
     return parsed as Record<string, string>;

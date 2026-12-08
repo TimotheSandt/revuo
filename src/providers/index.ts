@@ -134,8 +134,8 @@ export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonl
             baseUrl: "https://openrouter.ai/api/v1",
             apiKey: openrouterKey,
             model: env.OPENROUTER_MODEL,
-            // Identification facultative de l'application auprès d'OpenRouter.
-            headers: { "X-Title": env.APP_NAME },
+            // Identification facultative auprès d'OpenRouter ; omise si le nom n'est pas en ASCII (refusé par fetch).
+            headers: /^[\x20-\x7e]+$/.test(env.APP_NAME) ? { "X-Title": env.APP_NAME } : undefined,
             pricePerMTok: priceOf(env.OPENROUTER_PRICE_INPUT_PER_MTOK, env.OPENROUTER_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
@@ -163,5 +163,8 @@ export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonl
           })
         : undefined,
   };
-  return order.map((id) => factories[id]?.()).filter((p): p is Provider => p !== undefined);
+  // Object.hasOwn : un identifiant comme « constructor » ne doit pas appeler une propriété héritée.
+  return order.map((id) => (Object.hasOwn(factories, id) ? factories[id]!() : undefined)).filter(
+    (p): p is Provider => p !== undefined,
+  );
 }

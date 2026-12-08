@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { annotateDiff, commentableLines, parseDiff } from "../src/review/diff.js";
+import { userPrompt } from "../src/review/prompt.js";
 import { KeyedQueue } from "../src/review/queue.js";
 import { planPublication, MAX_INLINE } from "../src/review/publish.js";
 import { parseReviewOutput } from "../src/review/schema.js";
@@ -16,6 +17,30 @@ describe("parseDiff", () => {
       ["img.png", "added", true],
       ["old.ts", "deleted", false],
       ["new.ts", "added", false],
+    ]);
+  });
+  it("décode les chemins entre guillemets (non ASCII, espaces, renommages)", () => {
+    const quoted = [
+      'diff --git "a/caf\\303\\251 \\"x\\".md" "b/caf\\303\\251 \\"x\\".md"',
+      "index 1..2 100644",
+      '--- "a/caf\\303\\251 \\"x\\".md"',
+      '+++ "b/caf\\303\\251 \\"x\\".md"',
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      'diff --git a/vieux.md "b/\\360\\237\\232\\200.md"',
+      "similarity index 100%",
+      "rename from vieux.md",
+      'rename to "\\360\\237\\232\\200.md"',
+      "diff --git a/a b.txt b/a b.txt",
+      "deleted file mode 100644",
+      "--- a/a b.txt",
+      "+++ /dev/null",
+    ].join("\n");
+    expect(parseDiff(quoted).map((f) => [f.path, f.status])).toEqual([
+      ['café "x".md', "modified"],
+      ["🚀.md", "renamed"],
+      ["a b.txt", "deleted"],
     ]);
   });
   it("numérote les lignes du nouveau fichier", () => {
@@ -40,6 +65,11 @@ describe("parseReviewOutput", () => {
     expect(parseReviewOutput(JSON.stringify(ok)).findings).toHaveLength(1);
     expect(parseReviewOutput("```json\n" + JSON.stringify(ok) + "\n```").summary).toBe("ok");
     expect(parseReviewOutput("Voici :\n" + JSON.stringify(ok) + "\nFin").summary).toBe("ok");
+    // Un bloc de code dans une chaîne JSON n'est pas pris pour l'enveloppe.
+    const inner = { summary: "s", findings: [{ path: "a.ts", line: 1, title: "t", body: "```ts\nconst x = 1;\n```" }] };
+    expect(parseReviewOutput(JSON.stringify(inner)).findings[0]!.body).toContain("const x");
+    expect(parseReviewOutput("```json\n" + JSON.stringify(inner) + "\n```").findings).toHaveLength(1);
+    expect(parseReviewOutput("Note {a} :\n```json\n" + JSON.stringify(ok) + "\n```").summary).toBe("ok");
   });
   it("applique les défauts et rejette l'invalide", () => {
     expect(parseReviewOutput('{"summary":"s"}')).toEqual({ summary: "s", verdict: "comment", findings: [] });
@@ -63,6 +93,8 @@ describe("planPublication", () => {
     expect(plan.comments.map((c) => c.line)).toEqual([2, 1]);
     expect(plan.comments[0]!.body).toContain("```suggestion\nconst a = 22;\n```");
     expect(plan.comments[1]!.body).not.toContain("suggestion");
+    const fenced = planPublication({ ...out, findings: [{ ...f("src/a.ts", 2), suggestion: "x = `a` + ```b```" }] }, files, { ...base, mode: "comment" });
+    expect(fenced.comments[0]!.body).toContain("````suggestion\nx = `a` + ```b```\n````");
     expect(plan.unplaced).toHaveLength(2);
     expect(plan.body).toContain("### Autres remarques");
     expect(plan.body).toContain("`abcdef1`");
@@ -125,5 +157,44 @@ describe("ReviewStore", () => {
     const failed = s.begin("o/r", 2, "shaX", "t", false)!;
     s.fail(failed, "boom");
     expect(s.begin("o/r", 2, "shaX", "t", false)).toBeDefined(); // un échec peut être retenté
+  });
+});
+
+describe("userPrompt : diff incrémental", () => {
+  const pr = { number: 1, title: "T", body: "", draft: false, state: "open", user: { login: "a", type: "User" }, base: { ref: "main" }, head: { sha: "abcdef1", ref: "f" } };
+  const big = { path: "gros.ts", status: "modified" as const, binary: false, lines: [{ kind: "add" as const, newLine: 1, text: "x".repeat(5_000) }] };
+  const ctx = (inc: typeof big[]) => ({ repo: "o/r", pr, diff: [big], incremental: { since: "1234567", diff: inc }, files: [], guidance: [], tree: [] });
+  it("distingue un diff omis d'une absence de changements", () => {
+    const omitted = userPrompt(ctx([big]), [], 4_000);
+    expect(omitted).not.toContain("(aucun changement de code)");
+    expect(omitted).toContain("Fichiers modifiés non inclus ici : gros.ts (trop volumineux)");
+    expect(userPrompt(ctx([]), [], 4_000)).toContain("(aucun changement de code)");
+  });
+});
+
+describe("migrations : base d'une branche du jalon 3 antérieure à l'intégration de dev", () => {
+  it("ajoute deliveries.done et garde provider_order quand le numéro 7 désignait provider_order", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "revuo-mig-"));
+    try {
+      const path = join(dir, "revuo.sqlite");
+      const db = openDb(path);
+      // Ancienne numérotation : identifiant 6 = provider_order (fait), deliveries.done absente, identifiant 7 inconnu.
+      db.exec("ALTER TABLE deliveries DROP COLUMN done; DELETE FROM migrations WHERE id = 7");
+      db.prepare("INSERT INTO repo_settings (repo, provider_order) VALUES ('o/r', '[\"gemini\"]')").run();
+      db.close();
+      const again = openDb(path);
+      const cols = (t: string) => (again.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+      expect(cols("deliveries")).toContain("done");
+      expect(cols("repo_settings")).toContain("provider_order");
+      expect(again.prepare("SELECT provider_order FROM repo_settings").get()).toEqual({ provider_order: '["gemini"]' });
+      expect(again.prepare("SELECT id FROM migrations WHERE id = 7").get()).toEqual({ id: 7 });
+      again.close();
+      expect(() => openDb(path).close()).not.toThrow(); // rejouable
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

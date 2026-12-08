@@ -28,19 +28,30 @@ export interface GitHubClientOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
   now?: () => number;
+  /** Délai maximal d'un appel à l'API (ms). Un appel sans réponse ne bloque pas la file de revue. */
+  timeoutMs?: number;
 }
+
+export const GITHUB_TIMEOUT_MS = 30_000;
 
 /** Client minimal de l'API GitHub, authentifié en tant qu'app puis en tant qu'installation. */
 export class GitHubClient {
   private readonly f: typeof fetch;
   private readonly base: string;
   private readonly now: () => number;
+  private readonly timeoutMs: number;
   private readonly tokens = new Map<number, { token: string; expiresAt: number }>();
 
   constructor(private readonly opts: GitHubClientOptions) {
     this.f = opts.fetch ?? fetch;
     this.base = opts.baseUrl ?? "https://api.github.com";
     this.now = opts.now ?? Date.now;
+    this.timeoutMs = opts.timeoutMs ?? GITHUB_TIMEOUT_MS;
+  }
+
+  /** Signal d'expiration commun à tous les appels (la lecture du corps comprise). */
+  private signal(): AbortSignal {
+    return AbortSignal.timeout(this.timeoutMs);
   }
 
   async installationToken(installationId: number): Promise<string> {
@@ -50,6 +61,7 @@ export class GitHubClient {
     const res = await this.f(`${this.base}/app/installations/${installationId}/access_tokens`, {
       method: "POST",
       headers: this.headers(jwt),
+      signal: this.signal(),
     });
     const text = await res.text();
     if (!res.ok) throw new GitHubError(res.status, text, `jeton d'installation refusé (${res.status})`);
@@ -81,6 +93,7 @@ export class GitHubClient {
       method,
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: this.signal(),
     });
     const text = await res.text();
     if (!res.ok) throw new GitHubError(res.status, text, `${method} ${path} : ${res.status}`);
@@ -90,7 +103,7 @@ export class GitHubClient {
   /** Interroge l'API en tant qu'app (ex. /app). */
   async appRequest(path: string): Promise<unknown> {
     const jwt = createAppJwt(this.opts.appId, this.opts.privateKey, this.now());
-    const res = await this.f(`${this.base}${path}`, { headers: this.headers(jwt) });
+    const res = await this.f(`${this.base}${path}`, { headers: this.headers(jwt), signal: this.signal() });
     const text = await res.text();
     if (!res.ok) throw new GitHubError(res.status, text, `GET ${path} : ${res.status}`);
     return JSON.parse(text);

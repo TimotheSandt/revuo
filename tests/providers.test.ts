@@ -83,6 +83,9 @@ describe("buildProviders", () => {
     expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api", "claude-subscription"]);
     expect(buildProviders(loadEnv({ ...base, ANTHROPIC_API_KEY: "k" })).map((p) => p.id)).toEqual(["claude-api"]);
     expect(buildProviders(loadEnv(base))).toEqual([]);
+    // Un identifiant hérité d'Object n'appelle rien (ordre passé directement, PROVIDER_ORDER le refuse déjà).
+    expect(buildProviders(env, {}, ["constructor", "__proto__", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(() => loadEnv({ ...base, PROVIDER_ORDER: "constructor" })).toThrow(/PROVIDER_ORDER/);
   });
 });
 
@@ -129,7 +132,11 @@ describe("OpenAiCompatibleProvider (PRV-04, PRV-06, PRV-07)", () => {
     await expect(mk(mockFetch("quota", 429)).complete(req)).rejects.toMatchObject({ providerId: "vllm", status: 429 });
     await expect(mk(mockFetch({ choices: [{ message: { content: "" }, finish_reason: "length" }] })).complete(req)).rejects.toThrow(/réponse vide \(finish_reason : length\)/);
     await expect(mk(mockFetch("<html>")).complete(req)).rejects.toThrow(/non JSON/);
-    await expect(mk(async () => { throw new TypeError("fetch failed"); }).complete(req)).rejects.toThrow(/\[vllm\] injoignable : fetch failed/);
+    await expect(mk(async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }); }).complete(req)).rejects.toThrow(/\[vllm\] injoignable \(ECONNREFUSED\)/);
+    // Le message natif (qui peut contenir l'URL et ses identifiants) n'est jamais repris.
+    const leak = mk(async () => { throw new TypeError("Request cannot be constructed from a URL that includes credentials: http://u:motdepasse@h/v1"); });
+    await expect(leak.complete(req)).rejects.toThrow(/^\[vllm\] injoignable \(erreur réseau\)$/);
+    await expect(mk(mockFetch({ choices: [{ message: { content: '{"summary":"début' }, finish_reason: "length" }] })).complete(req)).rejects.toThrow(/réponse tronquée/);
   });
 
   it("une annulation n'est pas transformée en erreur de fournisseur", async () => {
@@ -168,6 +175,7 @@ describe("GeminiProvider (PRV-05)", () => {
     await expect(mk("RESOURCE_EXHAUSTED", 429).complete(req)).rejects.toThrow(/\[gemini\] HTTP 429/);
     await expect(mk({ promptFeedback: { blockReason: "SAFETY" } }).complete(req)).rejects.toThrow(/bloquée : SAFETY/);
     await expect(mk({ candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }] }).complete(req)).rejects.toThrow(/MAX_TOKENS/);
+    await expect(mk({ candidates: [{ content: { parts: [{ text: '{"summary":"dé' }] }, finishReason: "MAX_TOKENS" }] }).complete(req)).rejects.toThrow(/réponse tronquée/);
   });
 });
 
@@ -227,9 +235,50 @@ describe("en-têtes supplémentaires des fournisseurs locaux (DOC-02)", () => {
         OLLAMA_EXTRA_HEADERS: '{"CF-Access-Client-Id":"id","CF-Access-Client-Secret":"secret"}',
       });
       await buildProviders(env)[0]!.complete(req);
-      expect(sent(f).headers).toMatchObject({ "CF-Access-Client-Id": "id", "CF-Access-Client-Secret": "secret", "content-type": "application/json" });
+      expect(sent(f).headers).toMatchObject({ "cf-access-client-id": "id", "cf-access-client-secret": "secret", "content-type": "application/json" });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 });
+
+describe("OpenRouter : en-tête X-Title", () => {
+  it("envoie le nom ASCII de l'application, l'omet sinon (fetch refuse les caractères hors Latin-1)", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    vi.stubGlobal("fetch", f);
+    try {
+      const mk = (APP_NAME: string) =>
+        buildProviders(loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), APP_NAME, PROVIDER_ORDER: "openrouter", OPENROUTER_API_KEY: "k", OPENROUTER_MODEL: "a/b" }))[0]!;
+      await mk("Revuo").complete(req);
+      expect(sent(f).headers["x-title"]).toBe("Revuo");
+      f.mockClear();
+      await mk("Revuo – équipe").complete(req);
+      expect(sent(f).headers["x-title"]).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("en-têtes configurés : noms normalisés avant fusion", () => {
+  it("la clé API remplace un Authorization configuré, un Content-Type configuré remplace le défaut, sans doublon de casse", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    const p = new OpenAiCompatibleProvider({
+      id: "openai-compatible", baseUrl: "http://h/v1", model: "m", apiKey: "k",
+      headers: { Authorization: "Basic xyz", "Content-Type": "application/json; charset=utf-8", "CF-Access-Client-Id": "id" },
+      fetch: f as unknown as typeof fetch,
+    });
+    await p.complete(req);
+    expect(sent(f).headers).toEqual({ authorization: "Bearer k", "content-type": "application/json; charset=utf-8", "cf-access-client-id": "id" });
+  });
+});
+
+describe("URL de base avec paramètres", () => {
+  it("ajoute /chat/completions au chemin et garde la chaîne de requête", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    const p = new OpenAiCompatibleProvider({ id: "openai-compatible", baseUrl: "http://vllm:8000/v1/?tenant=revuo", model: "m", fetch: f as unknown as typeof fetch });
+    await p.complete(req);
+    expect(sent(f).url).toBe("http://vllm:8000/v1/chat/completions?tenant=revuo");
+  });
+});
+
