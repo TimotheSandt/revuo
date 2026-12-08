@@ -1,6 +1,6 @@
 import type { Env } from "../config/env.js";
 import { GitHubError, type InstallationApi } from "../github/app.js";
-import { completeWithFallback, type Provider } from "../providers/index.js";
+import { completeWithFallback, type Billing, type Provider } from "../providers/index.js";
 import type { AgentReviewer } from "./agent.js";
 import { gatherContext } from "./context.js";
 import { questionPrompt, questionSystemPrompt, systemPrompt, userPrompt } from "./prompt.js";
@@ -10,6 +10,7 @@ import { RepoReader } from "./repo-reader.js";
 import { parseReviewOutput } from "./schema.js";
 import { globalSettings, type RepoSettings } from "./settings.js";
 import type { ReviewStore } from "./store.js";
+import type { OwnershipStore } from "../accounts/ownership.js";
 
 export interface Logger {
   info(o: object, msg?: string): void;
@@ -20,8 +21,11 @@ export interface Logger {
 export interface ServiceDeps {
   env: Env;
   store: ReviewStore;
-  /** Fournisseurs configurés, dans l'ordre donné (ordre du dépôt, PRV-08). */
-  providers: (order: readonly string[]) => Provider[];
+  /**
+   * Fournisseurs configurés, dans l'ordre donné (ordre du dépôt, PRV-08), avec les identifiants
+   * du compte propriétaire du dépôt (USR-03 ; null = instance).
+   */
+  providers: (order: readonly string[], ownerId: number | null) => Provider[];
   getApi: (installationId: number) => Promise<InstallationApi>;
   /** Identifiant de l'app (slug), connu une fois l'app créée. */
   botSlug: () => string | undefined;
@@ -30,7 +34,15 @@ export interface ServiceDeps {
   /** Réglages effectifs d'un dépôt (site) ; par défaut, les valeurs de l'environnement. */
   settings?: (repo: string) => RepoSettings;
   /** Relecteur du mode agent ; undefined si aucun identifiant Claude n'est disponible. */
-  agent?: (order: readonly string[]) => Pick<AgentReviewer, "review"> | undefined;
+  agent?: (order: readonly string[], ownerId: number | null) => (Pick<AgentReviewer, "review"> & { billing?: Billing }) | undefined;
+  /** Rattachement des installations aux comptes du site (USR-02) ; absent = tout appartient à l'instance. */
+  ownership?: Pick<OwnershipStore, "record" | "remove" | "ownerOf">;
+}
+
+interface InstallationPayload {
+  action: string;
+  installation: { id: number; account: { login: string } };
+  sender?: { login: string };
 }
 
 interface PullRequestPayload {
@@ -85,7 +97,8 @@ export class ReviewService {
       return;
     }
     try {
-      if (event === "pull_request") await this.onPullRequest(payload as PullRequestPayload);
+      if (event === "installation") this.onInstallation(payload as InstallationPayload);
+      else if (event === "pull_request") await this.onPullRequest(payload as PullRequestPayload);
       else if (event === "issue_comment" || event === "pull_request_review_comment") {
         await this.onComment(payload as CommentPayload);
       }
@@ -97,11 +110,39 @@ export class ReviewService {
     }
   }
 
+  /** USR-02 : la personne qui installe l'app devient propriétaire de l'installation (si elle a un compte). */
+  private onInstallation(p: InstallationPayload): void {
+    const o = this.d.ownership;
+    if (!o || !p.installation?.account?.login) return;
+    if (p.action === "deleted") o.remove(p.installation.id);
+    else o.record(p.installation.id, p.installation.account.login, p.sender?.login);
+    this.d.log.info({ installation: p.installation.id, action: p.action }, "installation de l'app");
+  }
+
+  /** Fournisseurs du compte ; erreur explicite s'il n'en a aucun (visible dans l'historique et sur la PR pour une mention). */
+  private usable(order: readonly string[], ownerId: number | null): Provider[] {
+    const list = this.d.providers(order, ownerId);
+    if (list.length === 0) {
+      throw new Error(
+        ownerId === null
+          ? "aucun fournisseur d'IA configuré pour l'instance (clé dans .env ou page Fournisseurs)"
+          : "aucun identifiant d'IA utilisable pour ce compte (aucun enregistré, ou limites du mois atteintes) : voir les pages Fournisseurs et Partages du site",
+      );
+    }
+    return list;
+  }
+
+  /** Compte propriétaire du dépôt (USR-02) ; null = instance. */
+  private ownerOf(installationId: number, repo: string): number | null {
+    return this.d.ownership?.ownerOf(installationId, repo.split("/")[0] ?? "") ?? null;
+  }
+
   private async onPullRequest(p: PullRequestPayload): Promise<void> {
     if (!REVIEW_ACTIONS.has(p.action) || !p.installation) return;
     const pr = p.pull_request;
     const repo = p.repository.full_name;
     const skip = (reason: string) => this.d.log.info({ repo, pr: pr.number, reason }, "PR ignorée");
+    this.ownerOf(p.installation.id, repo); // installation inconnue : enregistrée avant de lire les réglages du propriétaire
     const s = this.settings(repo);
     if (!s.enabled) return skip("dépôt désactivé");
     if (pr.draft) return skip("brouillon");
@@ -122,6 +163,7 @@ export class ReviewService {
     const mention = new RegExp(`(^|[^\\w@])@${slug.replace(/[^\w-]/g, "")}(?:\\[bot\\])?(?![\\w-])`, "i");
     if (!mention.test(p.comment.body)) return;
     const repo = p.repository.full_name;
+    this.ownerOf(p.installation.id, repo);
     const s = this.settings(repo);
     if (!s.enabled) return;
     if (!this.isAllowed(p.comment.user.login, s)) {
@@ -131,14 +173,20 @@ export class ReviewService {
     const text = p.comment.body.replace(mention, " ").trim();
     const installationId = p.installation.id;
     await this.queue.enqueue(`${repo}#${number}`, async () => {
-      if (!this.settings(repo).enabled) return; // désactivé pendant l'attente
+      const now = this.settings(repo);
+      if (!now.enabled) return; // désactivé pendant l'attente
+      // Auteurs autorisés modifiés (ou propriétaire changé) pendant l'attente : la mention n'est plus servie.
+      if (!this.isAllowed(p.comment.user.login, now)) {
+        this.d.log.info({ repo, user: p.comment.user.login }, "auteur retiré pendant l'attente, mention ignorée");
+        return;
+      }
       const api = await this.d.getApi(installationId);
       await api.reactToComment(repo, p.comment.id, "eyes").catch(() => undefined);
       try {
         if (text === "" || REVIEW_WORDS.test(text)) {
           await this.reviewPull(installationId, repo, number, "mention", true);
         } else {
-          await this.answer(api, repo, number, text);
+          await this.answer(api, repo, number, text, this.ownerOf(installationId, repo));
         }
       } catch (e) {
         this.d.log.error({ err: e, repo, number }, "échec de la réponse à la mention");
@@ -162,7 +210,13 @@ export class ReviewService {
     const api = await this.d.getApi(installationId);
     const pr = await api.getPull(repo, number);
     const sha = pr.head.sha;
-    const reviewId = this.d.store.begin(repo, number, sha, trigger, force);
+    const ownerId = this.ownerOf(installationId, repo);
+    // Événement de PR resté en file : l'auteur est revérifié avec les réglages du moment (liste ou propriétaire changés).
+    if (trigger.startsWith("pull_request:") && !this.isAllowed(pr.user.login, this.settings(repo))) {
+      this.d.log.info({ repo, number, author: pr.user.login }, "auteur retiré pendant l'attente, revue abandonnée");
+      return;
+    }
+    const reviewId = this.d.store.begin(repo, number, sha, trigger, force, "review", ownerId);
     if (reviewId === undefined) {
       this.d.log.info({ repo, number, sha }, "commit déjà relu");
       return;
@@ -182,15 +236,15 @@ export class ReviewService {
       const agentSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.floor(this.d.env.REVIEW_TIMEOUT_MS * AGENT_TIME_SHARE))]);
       const viaAgent =
         s.reviewStrategy === "agent"
-          ? await this.agentReview(api, repo, number, sha, s.providerOrder, { ...request, signal: agentSignal }, request.signal)
+          ? await this.agentReview(api, repo, number, sha, s.providerOrder, ownerId, { ...request, signal: agentSignal }, request.signal)
           : undefined;
-      const res = viaAgent ?? (await completeWithFallback(this.d.providers(s.providerOrder), request));
+      const res = viaAgent ?? (await completeWithFallback(this.usable(s.providerOrder, ownerId), request));
       if (!viaAgent) {
         for (const f of (res as Awaited<ReturnType<typeof completeWithFallback>>).failures) {
           this.d.log.warn({ provider: f.providerId, message: f.message }, "fournisseur en échec, repli");
         }
       }
-      this.d.store.recordUsage(reviewId, { provider: res.providerId, model: res.model, usage: res.usage });
+      this.d.store.recordUsage(reviewId, { provider: res.providerId, model: res.model, usage: res.usage, billing: res.billing });
       const out = parseReviewOutput(res.text);
       const plan = planPublication(out, ctx.diff, {
         mode: s.publishMode,
@@ -219,18 +273,27 @@ export class ReviewService {
     number: number,
     sha: string,
     order: readonly string[],
+    ownerId: number | null,
     req: { system: string; user: string; signal: AbortSignal },
     overall: AbortSignal,
   ) {
-    const agent = this.d.agent?.(order);
+    const agent = this.d.agent?.(order, ownerId);
     if (!agent) {
       this.d.log.warn({ repo, number }, "mode agent demandé sans identifiant Claude : mode simple");
       return undefined;
     }
     try {
       const res = await agent.review({ system: req.system, user: req.user, reader: new RepoReader(api, repo, sha), signal: req.signal });
-      parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
-      return res;
+      try {
+        parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
+      } catch (e) {
+        // L'appel a été payé : il est tracé à part (revue en échec) pour compter dans les coûts et les limites du mois.
+        const id = this.d.store.begin(repo, number, sha, "agent:rejected", true, "review", ownerId)!;
+        this.d.store.recordUsage(id, { provider: res.providerId, model: res.model, usage: res.usage, billing: agent.billing });
+        this.d.store.fail(id, `réponse de l'agent non conforme, repli sur le mode simple : ${e instanceof Error ? e.message : String(e)}`);
+        throw e;
+      }
+      return { ...res, billing: agent.billing };
     } catch (e) {
       if (overall.aborted) throw e; // délai global écoulé : plus de temps pour le mode simple
       this.d.log.warn({ repo, number, err: e instanceof Error ? e.message : e }, "mode agent en échec : repli sur le mode simple");
@@ -256,20 +319,20 @@ export class ReviewService {
     }
   }
 
-  private async answer(api: InstallationApi, repo: string, number: number, question: string): Promise<void> {
+  private async answer(api: InstallationApi, repo: string, number: number, question: string, ownerId: number | null): Promise<void> {
     const ctx = await gatherContext(api, repo, number);
     const s = this.settings(repo);
     const opts = { language: s.language, instructions: s.instructions, botName: this.botName };
     // Les réponses aux mentions sont tracées aussi : elles consomment le fournisseur (coûts, WEB-08).
-    const id = this.d.store.begin(repo, number, ctx.pr.head.sha, "mention:question", true, "question")!;
+    const id = this.d.store.begin(repo, number, ctx.pr.head.sha, "mention:question", true, "question", ownerId)!;
     try {
-      const res = await completeWithFallback(this.d.providers(s.providerOrder), {
+      const res = await completeWithFallback(this.usable(s.providerOrder, ownerId), {
         system: questionSystemPrompt(opts),
         user: questionPrompt(ctx, question),
         maxTokens: 4000,
         signal: AbortSignal.timeout(this.d.env.REVIEW_TIMEOUT_MS),
       });
-      this.d.store.recordUsage(id, { provider: res.providerId, model: res.model, usage: res.usage });
+      this.d.store.recordUsage(id, { provider: res.providerId, model: res.model, usage: res.usage, billing: res.billing });
       await api.createIssueComment(repo, number, `${res.text.trim()}\n\n<sub>${res.providerId} · ${res.model}</sub>`);
       this.d.store.finish(id, { provider: res.providerId, model: res.model, usage: res.usage, summary: `Question : ${question.slice(0, 300)}` });
     } catch (e) {

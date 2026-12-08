@@ -100,9 +100,12 @@ export class RepoSettingsStore {
     this.db.prepare("DELETE FROM repo_settings WHERE repo = ?").run(repo.toLowerCase());
   }
 
-  /** Réglages effectifs pour un dépôt. */
-  effective(repo: string): RepoSettings {
-    const g = globalSettings(this.env);
+  /**
+   * Réglages effectifs pour un dépôt. `defaults` : valeurs propres au compte propriétaire (USR-05),
+   * qui remplacent celles de l'environnement.
+   */
+  effective(repo: string, defaults: Partial<RepoSettings> = {}): RepoSettings {
+    const g = { ...globalSettings(this.env), ...defaults };
     const o = this.get(repo);
     if (!o) return g;
     return {

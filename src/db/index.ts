@@ -99,6 +99,49 @@ const MIGRATIONS: Migration[] = [
   (db) => addColumnIfMissing(db, "deliveries", "done", "INTEGER NOT NULL DEFAULT 1"),
   // PRV-08 : ordre de repli des fournisseurs propre au dépôt (tableau JSON d'identifiants), NULL = PROVIDER_ORDER.
   (db) => addColumnIfMissing(db, "repo_settings", "provider_order", "TEXT"),
+  // USR-01 : comptes du site. github_id fait foi ; decided_by = 'env' pour un compte créé depuis .env.
+  `CREATE TABLE users (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     login TEXT NOT NULL UNIQUE,
+     github_id INTEGER UNIQUE,
+     role TEXT NOT NULL CHECK (role IN ('admin','member')),
+     status TEXT NOT NULL CHECK (status IN ('pending','active','suspended','rejected')),
+     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+     decided_at TEXT,
+     decided_by TEXT
+   )`,
+  // USR-02 : installations de l'app rattachées à un compte (NULL = instance, réservée aux administrateurs),
+  // et compte propriétaire du dépôt au moment de chaque revue (cloisonnement de l'historique et des coûts).
+  `CREATE TABLE installations (
+     id INTEGER PRIMARY KEY,
+     account_login TEXT NOT NULL,
+     owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+     -- 1 : propriétaire choisi par un administrateur (jamais remplacé automatiquement, même NULL)
+     assigned INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE INDEX idx_installations_account ON installations(account_login);
+   ALTER TABLE reviews ADD COLUMN owner_id INTEGER;
+   CREATE INDEX idx_reviews_owner ON reviews(owner_id)`,
+  // USR-04 : partage d'identifiants vers un compte choisi, limites mensuelles (NULL = sans limite) pour soi et par partage ;
+  // chaque appel garde le compte dont les identifiants l'ont payé (NULL = instance) et le partage utilisé.
+  `CREATE TABLE key_shares (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     grantee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     max_calls INTEGER CHECK (max_calls IS NULL OR max_calls >= 0),
+     max_cost_usd REAL CHECK (max_cost_usd IS NULL OR max_cost_usd >= 0),
+     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+     UNIQUE (owner_id, grantee_id),
+     CHECK (owner_id <> grantee_id)
+   );
+   ALTER TABLE users ADD COLUMN max_calls INTEGER;
+   ALTER TABLE users ADD COLUMN max_cost_usd REAL;
+   ALTER TABLE reviews ADD COLUMN key_owner_id INTEGER;
+   ALTER TABLE reviews ADD COLUMN share_id INTEGER;
+   CREATE INDEX idx_reviews_share ON reviews(share_id)`,
+  // USR-05 : auteurs autorisés par défaut pour les dépôts du compte (tableau JSON de logins), NULL = valeur par défaut.
+  `ALTER TABLE users ADD COLUMN allowed_authors TEXT`,
 ];
 
 /**

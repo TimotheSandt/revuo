@@ -79,17 +79,17 @@ describe("le pipeline applique les réglages du dépôt (WEB-05/06)", () => {
     const base = { enabled: true, allowedAuthors: ["bob"], targetBranches: null, language: null, instructions: null, publishMode: null };
     t.settings.save("o/r", { ...base, reviewStrategy: null, providerOrder: null });
     await t.svc.handle("pull_request", "d1", t.ev(1));
-    expect(t.providers).toHaveBeenLastCalledWith(["claude-subscription", "claude-api"]); // PROVIDER_ORDER
+    expect(t.providers).toHaveBeenLastCalledWith(["claude-subscription", "claude-api"], null); // PROVIDER_ORDER, instance
     t.settings.save("o/r", { ...base, reviewStrategy: "agent", providerOrder: ["gemini", "claude-api"] });
     await t.svc.handle("pull_request", "d2", t.ev(2));
-    expect(t.agent).toHaveBeenLastCalledWith(["gemini", "claude-api"]);
-    expect(t.providers).toHaveBeenLastCalledWith(["gemini", "claude-api"]);
+    expect(t.agent).toHaveBeenLastCalledWith(["gemini", "claude-api"], null);
+    expect(t.providers).toHaveBeenLastCalledWith(["gemini", "claude-api"], null);
     await t.svc.handle("issue_comment", "d3", {
       action: "created", installation: { id: 1 }, repository: { full_name: "o/r" },
       issue: { number: 2, pull_request: {} }, comment: { id: 5, body: "@revuo pourquoi ?", user: { login: "bob", type: "User" } },
     });
     await vi.waitFor(() => expect(t.api.createIssueComment).toHaveBeenCalled());
-    expect(t.providers).toHaveBeenLastCalledWith(["gemini", "claude-api"]);
+    expect(t.providers).toHaveBeenLastCalledWith(["gemini", "claude-api"], null);
   });
 
   it("auteurs, branches, langue, consignes et mode de publication propres au dépôt", async () => {

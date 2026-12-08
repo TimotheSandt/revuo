@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Usage } from "../providers/types.js";
+import type { Billing, Usage } from "../providers/types.js";
 
 export interface FindingRecord {
   path: string;
@@ -7,6 +7,11 @@ export interface FindingRecord {
   severity: string;
   title: string;
   placed: boolean;
+}
+
+/** Restriction aux revues des dépôts d'un compte (USR-02). */
+export interface Scope {
+  ownerId: number;
 }
 
 /** Historique des revues, des constats et des livraisons de webhooks. */
@@ -44,7 +49,15 @@ export class ReviewStore {
   }
 
   /** Démarre une revue ; undefined si ce commit est déjà relu ou en cours (sauf `force`). */
-  begin(repo: string, pr: number, sha: string, trigger: string, force: boolean, kind: "review" | "question" = "review"): number | undefined {
+  begin(
+    repo: string,
+    pr: number,
+    sha: string,
+    trigger: string,
+    force: boolean,
+    kind: "review" | "question" = "review",
+    ownerId: number | null = null,
+  ): number | undefined {
     if (!force) {
       const dup = this.db
         .prepare("SELECT id FROM reviews WHERE kind='review' AND repo=? AND pr_number=? AND head_sha=? AND status IN ('running','done')")
@@ -52,16 +65,16 @@ export class ReviewStore {
       if (dup) return undefined;
     }
     const r = this.db
-      .prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES (?,?,?,?, 'running', ?)")
-      .run(repo, pr, sha, trigger, kind);
+      .prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind, owner_id) VALUES (?,?,?,?, 'running', ?, ?)")
+      .run(repo, pr, sha, trigger, kind, ownerId);
     return Number(r.lastInsertRowid);
   }
 
   /** Enregistre fournisseur, jetons et coût dès la réponse du modèle : une publication GitHub ratée ne les perd pas. */
-  recordUsage(id: number, o: { provider: string; model: string; usage: Usage }): void {
+  recordUsage(id: number, o: { provider: string; model: string; usage: Usage; billing?: Billing }): void {
     this.db
-      .prepare("UPDATE reviews SET provider=?, model=?, input_tokens=?, output_tokens=?, cost_usd=? WHERE id=?")
-      .run(o.provider, o.model, o.usage.inputTokens, o.usage.outputTokens, o.usage.costUsd, id);
+      .prepare("UPDATE reviews SET provider=?, model=?, input_tokens=?, output_tokens=?, cost_usd=?, key_owner_id=?, share_id=? WHERE id=?")
+      .run(o.provider, o.model, o.usage.inputTokens, o.usage.outputTokens, o.usage.costUsd, o.billing?.keyOwnerId ?? null, o.billing?.shareId ?? null, id);
   }
 
   finish(id: number, o: { provider: string; model: string; usage: Usage; summary: string }): void {
@@ -101,11 +114,16 @@ export class ReviewStore {
   }
 
   // ---------- Lecture pour le site (WEB-07, WEB-08) ----------
+  // `scope` (USR-02) : revues des dépôts d'un compte ; undefined = tout (administrateur).
 
   /** Revues les plus récentes d'abord, filtrables par dépôt et statut. */
-  list(f: { repo?: string; status?: string; limit: number; offset: number }): { rows: ReviewRow[]; total: number } {
+  list(f: { repo?: string; status?: string; limit: number; offset: number; scope?: Scope }): { rows: ReviewRow[]; total: number } {
     const where: string[] = [];
     const args: (string | number)[] = [];
+    if (f.scope) {
+      where.push("owner_id = ?");
+      args.push(f.scope.ownerId);
+    }
     if (f.repo) {
       where.push("lower(repo) = ?");
       args.push(f.repo.toLowerCase());
@@ -122,8 +140,10 @@ export class ReviewStore {
     return { rows, total };
   }
 
-  get(id: number): (ReviewRow & { findings: FindingRecord[] }) | undefined {
-    const row = this.db.prepare(`SELECT ${REVIEW_COLS} FROM reviews WHERE id = ?`).get(id) as ReviewRow | undefined;
+  get(id: number, scope?: Scope): (ReviewRow & { findings: FindingRecord[] }) | undefined {
+    const row = (scope
+      ? this.db.prepare(`SELECT ${REVIEW_COLS} FROM reviews WHERE id = ? AND owner_id = ?`).get(id, scope.ownerId)
+      : this.db.prepare(`SELECT ${REVIEW_COLS} FROM reviews WHERE id = ?`).get(id)) as ReviewRow | undefined;
     if (!row) return undefined;
     const findings = (this.db
       .prepare("SELECT path, line, severity, title, placed FROM findings WHERE review_id = ? ORDER BY id")
@@ -131,8 +151,11 @@ export class ReviewStore {
     return { ...row, findings };
   }
 
-  repos(): string[] {
-    return (this.db.prepare("SELECT DISTINCT repo FROM reviews ORDER BY repo").all() as { repo: string }[]).map((r) => r.repo);
+  repos(scope?: Scope): string[] {
+    const rows = scope
+      ? this.db.prepare("SELECT DISTINCT repo FROM reviews WHERE owner_id = ? ORDER BY repo").all(scope.ownerId)
+      : this.db.prepare("SELECT DISTINCT repo FROM reviews ORDER BY repo").all();
+    return (rows as { repo: string }[]).map((r) => r.repo);
   }
 
   /**
@@ -140,7 +163,7 @@ export class ReviewStore {
    * `cost` ne somme que les coûts connus, y compris ceux d'appels dont la publication a échoué ;
    * `unknownCost` compte les appels au fournisseur sans coût (abonnement, tarifs absents).
    */
-  usage(by: "provider" | "repo" | "month", since?: string): UsageRow[] {
+  usage(by: "provider" | "repo" | "month", since?: string, scope?: Scope): UsageRow[] {
     const key = by === "provider" ? "coalesce(provider, '(aucun)')" : by === "repo" ? "repo" : "substr(started_at, 1, 7)";
     return this.db
       .prepare(
@@ -149,9 +172,9 @@ export class ReviewStore {
            SUM(kind = 'review') AS reviews, SUM(kind = 'question') AS questions,
            coalesce(SUM(input_tokens), 0) AS inputTokens, coalesce(SUM(output_tokens), 0) AS outputTokens,
            coalesce(SUM(cost_usd), 0) AS cost, SUM(provider IS NOT NULL AND cost_usd IS NULL) AS unknownCost
-         FROM reviews WHERE started_at >= ? GROUP BY key ORDER BY ${by === "month" ? "key DESC" : "calls DESC, key"}`,
+         FROM reviews WHERE started_at >= ?${scope ? " AND owner_id = ?" : ""} GROUP BY key ORDER BY ${by === "month" ? "key DESC" : "calls DESC, key"}`,
       )
-      .all(since ?? "0000") as unknown as UsageRow[];
+      .all(...[since ?? "0000", ...(scope ? [scope.ownerId] : [])]) as unknown as UsageRow[];
   }
 }
 

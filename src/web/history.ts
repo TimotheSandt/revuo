@@ -53,10 +53,10 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
 
   app.get("/app", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const s = (req as AuthedRequest).session;
-    const week = store.usage("provider", sqlDate(now() - 7 * 86_400_000));
-    const month = store.usage("provider", sqlDate(now() - 30 * 86_400_000));
+    const week = store.usage("provider", sqlDate(now() - 7 * 86_400_000), ctx.scopeOf(req));
+    const month = store.usage("provider", sqlDate(now() - 30 * 86_400_000), ctx.scopeOf(req));
     const sum = (rows: UsageRow[], k: "calls" | "failed" | "cost") => rows.reduce((a, r) => a + r[k], 0);
-    const recent = store.list({ limit: 10, offset: 0 }).rows;
+    const recent = store.list({ limit: 10, offset: 0, scope: ctx.scopeOf(req) }).rows;
     const body =
       `<p>Connecté en tant que <strong>${esc(s.login)}</strong>.</p>` +
       `<div class="card"><p>7 derniers jours : <strong>${n(sum(week, "calls"))}</strong> tentative(s) de revue ou de réponse, ` +
@@ -71,13 +71,13 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const repo = typeof q.repo === "string" && q.repo.length <= 140 ? q.repo : "";
     const status = q.status === "done" || q.status === "failed" || q.status === "running" ? q.status : "";
     const page = Math.max(1, Math.min(10_000, Number.parseInt(q.page ?? "1", 10) || 1));
-    const { rows, total } = store.list({ repo: repo || undefined, status: status || undefined, limit: PAGE, offset: (page - 1) * PAGE });
+    const { rows, total } = store.list({ repo: repo || undefined, status: status || undefined, limit: PAGE, offset: (page - 1) * PAGE, scope: ctx.scopeOf(req) });
     const opt = (v: string, label: string, cur: string) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(label)}</option>`;
     const qs = (p: number) => `?${new URLSearchParams({ ...(repo ? { repo } : {}), ...(status ? { status } : {}), page: String(p) })}`;
     const pages = Math.max(1, Math.ceil(total / PAGE));
     const body =
       `<form method="get" action="/app/reviews"><label for="repo">Dépôt</label><select id="repo" name="repo">${opt("", "Tous", repo)}` +
-      store.repos().map((r) => opt(r, r, repo)).join("") +
+      store.repos(ctx.scopeOf(req)).map((r) => opt(r, r, repo)).join("") +
       `</select> <label for="status">Statut</label><select id="status" name="status">${opt("", "Tous", status)}${opt("done", "Publiée", status)}${opt("failed", "Échec", status)}${opt("running", "En cours", status)}</select> ` +
       `<button type="submit" class="secondary">Filtrer</button></form>` +
       `<p class="muted">${n(total)} résultat(s), page ${page} / ${pages}</p>` +
@@ -88,7 +88,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
 
   app.get("/app/reviews/:id", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const id = Number((req.params as { id: string }).id);
-    const r = Number.isSafeInteger(id) && id > 0 ? store.get(id) : undefined;
+    const r = Number.isSafeInteger(id) && id > 0 ? store.get(id, ctx.scopeOf(req)) : undefined;
     if (!r) return render(reply, "Revue introuvable", `<p><a href="/app/reviews">← Historique</a></p>`, req, { status: 404 });
     const sev: Record<string, number> = { critical: 0, major: 1, minor: 2, nit: 3 };
     const findings = [...r.findings].sort((a, b) => (sev[a.severity] ?? 9) - (sev[b.severity] ?? 9));
@@ -126,9 +126,9 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const body =
       `<p>Période : ${links}</p>` +
       `<p class="muted">Tentatives : revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle. Coût connu : calculé d'après les tarifs renseignés (clé API) ou estimé par le SDK Claude (abonnement, estimation et non facture). « Sans coût » : appels au modèle sans montant connu.</p>` +
-      usageTable("Par fournisseur", store.usage("provider", since)) +
-      usageTable("Par dépôt", store.usage("repo", since)) +
-      usageTable("Par mois", store.usage("month", since));
+      usageTable("Par fournisseur", store.usage("provider", since, ctx.scopeOf(req))) +
+      usageTable("Par dépôt", store.usage("repo", since, ctx.scopeOf(req))) +
+      usageTable("Par mois", store.usage("month", since, ctx.scopeOf(req)));
     return render(reply, "Coûts et usage", body, req);
   });
 }

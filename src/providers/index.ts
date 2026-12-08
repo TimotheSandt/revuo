@@ -6,7 +6,7 @@ import { GeminiProvider } from "./gemini.js";
 import { OpenAiCompatibleProvider } from "./openai-compatible.js";
 import type { Provider } from "./types.js";
 
-export type { Provider, CompleteRequest, CompleteResult, Usage } from "./types.js";
+export type { Billing, Provider, CompleteRequest, CompleteResult, Usage } from "./types.js";
 export { completeWithFallback } from "./fallback.js";
 export { PROVIDER_IDS, isProviderId, type ProviderId } from "./ids.js";
 

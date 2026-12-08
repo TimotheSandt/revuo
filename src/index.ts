@@ -2,13 +2,15 @@ import { join } from "node:path";
 import { loadEnv } from "./config/env.js";
 import { openDb, SecretStore } from "./db/index.js";
 import { GitHubClient } from "./github/app.js";
-import { agentCredentials, buildProviders } from "./providers/index.js";
+import { buildProviders } from "./providers/index.js";
+import { Credentials } from "./accounts/credentials.js";
 import { ReviewService } from "./review/service.js";
 import { AgentReviewer } from "./review/agent.js";
 import { RepoSettingsStore } from "./review/settings.js";
+import { OwnershipStore } from "./accounts/ownership.js";
+import { AuthorStore } from "./accounts/authors.js";
 import { ReviewStore } from "./review/store.js";
 import { buildServer } from "./server.js";
-import { providerKeysFrom } from "./web/providers.js";
 
 const env = loadEnv();
 const db = openDb(join(env.DATA_DIR, "revuo.sqlite"));
@@ -25,6 +27,9 @@ const getClient = (): GitHubClient => {
 };
 
 const repoSettings = new RepoSettingsStore(db, env);
+const credentials = new Credentials(db, env, secrets);
+const ownership = new OwnershipStore(db);
+const authors = new AuthorStore(db, env);
 const holder: { service?: ReviewService } = {};
 const app = buildServer({
   env,
@@ -42,21 +47,31 @@ if (interrupted > 0) app.log.warn({ count: interrupted }, "revues interrompues a
 holder.service = new ReviewService({
   env,
   store: reviewStore,
-  providers: (order) => buildProviders(env, providerKeysFrom(secrets), order),
-  settings: (repo) => repoSettings.effective(repo),
-  agent: (order) => {
-    const creds = agentCredentials(env, providerKeysFrom(secrets), order);
-    if (!creds) return undefined;
-    return new AgentReviewer({ ...creds, model: env.CLAUDE_MODEL, workDir: join(env.DATA_DIR, "claude-agent-home") });
+  providers: (order, ownerId) => credentials.providers(ownerId, order),
+  settings: (repo) => repoSettings.effective(repo, { allowedAuthors: authors.defaultFor(ownership.ownerOfRepo(repo) ?? null) }),
+  agent: (order, ownerId) => {
+    const found = credentials.agent(ownerId, order);
+    if (!found) return undefined;
+    const reviewer = new AgentReviewer({ ...found.creds, model: env.CLAUDE_MODEL, workDir: join(env.DATA_DIR, "claude-agent-home") });
+    // L'appel de l'agent compte dans la limite du jeu qui le paie, comme un appel simple.
+    return {
+      billing: found.billing,
+      review: (args: Parameters<AgentReviewer["review"]>[0]) => credentials.guarded(found.source, "claude-agent", () => reviewer.review(args)),
+    };
   },
   getApi: async (id) => getClient().forInstallation(id),
+  ownership,
   botSlug: () => secrets.get("github_app_slug"),
   log: app.log,
 });
 
-if (env.WEB_ALLOWED_LOGINS.length === 0) app.log.warn("WEB_ALLOWED_LOGINS est vide : personne ne peut se connecter au site");
-if (env.ALLOWED_AUTHORS.length === 0) app.log.warn("ALLOWED_AUTHORS est vide : seuls les dépôts dont les auteurs sont réglés sur le site seront relus");
-if (buildProviders(env, providerKeysFrom(secrets)).length === 0) {
+if (env.WEB_ALLOWED_LOGINS.length === 0 && env.ADMIN_LOGINS.length === 0) {
+  app.log.warn("ADMIN_LOGINS et WEB_ALLOWED_LOGINS sont vides : aucun administrateur ne peut valider les comptes du site");
+}
+if (env.ALLOWED_AUTHORS.length === 0) {
+  app.log.info("ALLOWED_AUTHORS est vide : chaque compte relit ses propres PR, auteurs réglables sur le site (page Dépôts)");
+}
+if (buildProviders(env, credentials.instanceKeys()).length === 0) {
   app.log.warn("Aucun fournisseur d'IA configuré : clé (et modèle s'il en faut) d'un fournisseur de PROVIDER_ORDER, dans .env ou page Fournisseurs du site");
 }
 

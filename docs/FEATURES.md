@@ -46,7 +46,16 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | DOC-02 | Doc tunnel Tailscale et Cloudflare Tunnel | Partiel |
 | PRV-08 | Ordre de repli configurable par dépôt | Fait |
 
-## M4 : dépôts externes
+## M4 : comptes par utilisateur
+| ID | Fonctionnalité | Statut |
+|---|---|---|
+| USR-01 | Comptes du site : inscription GitHub, `SIGNUP_MODE` (closed, approval, open), validation et suspension par un administrateur, `ADMIN_LOGINS` | Fait |
+| USR-02 | Dépôts rattachés au compte qui a installé l'app ; chaque compte ne voit que ses dépôts, son historique et ses coûts | Fait |
+| USR-03 | Identifiants d'IA propres à chaque compte, utilisés pour les revues de ses dépôts | Fait |
+| USR-04 | Partage d'identifiants vers des comptes choisis, limites mensuelles pour soi et par partage | Fait |
+| USR-05 | Auteurs autorisés gérés sur le site (par compte, surcharge par dépôt) | Fait |
+
+## M5 : dépôts externes
 | ID | Fonctionnalité | Statut |
 |---|---|---|
 | EXT-01 | Polling des PR (ETag, limites de débit) | Absent |

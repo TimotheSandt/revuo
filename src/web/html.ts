@@ -5,6 +5,7 @@ export const esc = (s: string | number | null | undefined): string =>
 export interface LayoutUser {
   login: string;
   csrf: string;
+  admin?: boolean;
 }
 
 /** Champ caché portant le jeton CSRF de la session. */
@@ -16,13 +17,16 @@ const NAV: [string, string][] = [
   ["/app/reviews", "Historique"],
   ["/app/usage", "Coûts"],
   ["/app/providers", "Fournisseurs"],
+  ["/app/sharing", "Partages"],
   ["/app/security", "Sécurité"],
 ];
+
+const ADMIN_NAV: [string, string][] = [["/app/admin/users", "Comptes"]];
 
 /** Gabarit commun des pages du site. Aucun script ni style en ligne (CSP stricte). */
 export function layout(title: string, body: string, user?: LayoutUser, opts: { scripts?: string[] } = {}): string {
   const nav = user
-    ? `<nav><strong>Revuo</strong>${NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}` +
+    ? `<nav><strong>Revuo</strong>${[...NAV, ...(user.admin ? ADMIN_NAV : [])].map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}` +
       `<form method="post" action="/logout" class="inline">${csrfField(user.csrf)}` +
       `<button type="submit" class="link">Déconnexion (${esc(user.login)})</button></form></nav>`
     : `<nav><strong>Revuo</strong></nav>`;

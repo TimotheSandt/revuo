@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { buildProviders, isProviderId, PROVIDER_IDS } from "../providers/index.js";
+import { isProviderId, PROVIDER_IDS } from "../providers/index.js";
+import { AuthorStore } from "../accounts/authors.js";
 import { globalSettings, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
 import { csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
-import { providerKeysFrom } from "./providers.js";
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -63,10 +63,28 @@ export function parseRepoForm(body: Record<string, unknown>): { overrides?: Repo
 export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSettingsStore {
   const { deps, render } = ctx;
   const store = new RepoSettingsStore(deps.db, deps.env);
-  const g = () => globalSettings(deps.env);
+  const authors = new AuthorStore(deps.db, deps.env);
+  /** Valeurs par défaut d'un compte (null = instance) : celles de l'environnement, auteurs du compte (USR-05). */
+  const defaultsFor = (ownerId: number | null) => ({ ...globalSettings(deps.env), allowedAuthors: authors.defaultFor(ownerId) });
+  const ownerOf = (repo: string) => ctx.ownership.ownerOfRepo(repo) ?? null;
 
-  app.get("/app/repos", { preHandler: ctx.requireAuth }, async (req, reply) => {
-    let installed: { fullName: string; private: boolean }[] = [];
+  /** Auteurs par défaut d'un compte sans liste enregistrée. */
+  const defaultsForEmpty = (userId: number) => authors.fallbackFor(userId);
+
+  app.post("/app/repos/authors", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const r = req as AuthedRequest;
+    const raw = String((req.body as { allowed_authors?: unknown }).allowed_authors ?? "").toLowerCase();
+    const list = raw.split(/[\s,]+/).filter(Boolean);
+    if (list.length > 100 || list.some((a) => !LOGIN.test(a))) return listPage(req, reply, `<p class="error">Auteurs : logins GitHub invalides.</p>`, 400);
+    authors.save(r.user.id, list.length ? [...new Set(list)] : null);
+    req.log.info({ login: r.user.login }, "auteurs autorisés par défaut enregistrés");
+    return listPage(req, reply, `<p class="ok">Auteurs autorisés enregistrés.</p>`);
+  });
+
+  app.get("/app/repos", { preHandler: ctx.requireAuth }, async (req, reply) => listPage(req, reply));
+
+  async function listPage(req: FastifyRequest, reply: FastifyReply, notice = "", status = 200) {
+    let installed: { fullName: string; private: boolean; installationId?: number }[] = [];
     let warning = "";
     if (deps.listRepos) {
       try {
@@ -76,7 +94,14 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
         warning = `<p class="error">Impossible de lister les dépôts de l'app GitHub (app non créée ou GitHub injoignable).</p>`;
       }
     }
-    const saved = store.all();
+    // Installations vues ici sans webhook (app installée avant les comptes) : rattachées par le nom du compte.
+    // Installation inconnue, ou compte GitHub renommé depuis : enregistrée sous son nom actuel (propriétaire conservé).
+    for (const r of installed) {
+      const account = r.fullName.split("/")[0]!;
+      if (r.installationId !== undefined && ctx.ownership.get(r.installationId)?.accountLogin !== account.toLowerCase()) ctx.ownership.record(r.installationId, account);
+    }
+    installed = installed.filter((r) => ctx.canSeeRepo(req, r.fullName));
+    const saved = new Map([...store.all()].filter(([k]) => ctx.canSeeRepo(req, k)));
     const names = new Map<string, { fullName: string; installed: boolean; private: boolean }>();
     for (const r of installed) names.set(r.fullName.toLowerCase(), { fullName: r.fullName, installed: true, private: r.private });
     for (const k of saved.keys()) if (!names.has(k)) names.set(k, { fullName: k, installed: false, private: false });
@@ -92,22 +117,31 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
         );
       })
       .join("");
-    const gs = g();
+    const me = (req as AuthedRequest).user;
+    const gs = defaultsFor(me.id);
+    const mine = authors.saved(me.id);
+    const csrf = (req as AuthedRequest).session.csrf;
     const body =
+      notice +
       warning +
       (rows
         ? `<table><thead><tr><th>Dépôt</th><th>État</th><th>Réglages</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<p class="muted">Aucun dépôt : installez l'app GitHub sur vos dépôts.</p>`) +
+      `<div class="card"><h2>Auteurs autorisés de vos dépôts</h2>` +
+      `<p>Seules les PR (et les mentions) de ces comptes GitHub sont relues, sauf réglage propre à un dépôt. ` +
+      `Actuellement : <strong>${esc(gs.allowedAuthors.join(", ")) || "aucun"}</strong>${mine ? "" : ' <span class="muted">(valeur par défaut)</span>'}.</p>` +
+      `<form method="post" action="/app/repos/authors">${csrfField(csrf)}<label for="default_authors">Logins GitHub, séparés par des virgules ou des espaces (vide = valeur par défaut)</label>` +
+      `<input id="default_authors" name="allowed_authors" size="60" value="${esc(mine?.join(", ") ?? "")}" placeholder="${esc(defaultsForEmpty(me.id).join(", "))}"> ` +
+      `<button type="submit">Enregistrer</button></form></div>` +
       `<div class="card"><h2>Valeurs globales</h2><p class="muted">Définies dans <code>.env</code>, utilisées quand un dépôt n'a pas de réglage propre.</p><table>` +
-      `<tr><th>Auteurs autorisés</th><td>${esc(gs.allowedAuthors.join(", ")) || '<span class="error">aucun</span>'}</td></tr>` +
       `<tr><th>Branches cibles</th><td>${esc(gs.targetBranches.join(", "))}</td></tr>` +
       `<tr><th>Langue</th><td>${esc(gs.language)}</td></tr>` +
       `<tr><th>Consignes</th><td>${gs.instructions ? `<pre>${esc(gs.instructions)}</pre>` : '<span class="muted">aucune</span>'}</td></tr>` +
       `<tr><th>Publication</th><td>${esc(PUBLISH_LABELS[gs.publishMode])}</td></tr>` +
       `<tr><th>Mode de revue</th><td>${esc(STRATEGY_LABELS[gs.reviewStrategy])}</td></tr>` +
       `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.join(" → "))}</td></tr></table></div>`;
-    return render(reply, "Dépôts", body, req);
-  });
+    return render(reply, "Dépôts", body, req, { status });
+  }
 
   const repoOf = (req: FastifyRequest) => {
     const { owner, name } = req.params as { owner: string; name: string };
@@ -125,11 +159,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     form?: Record<string, unknown>,
   ) => {
     const csrf = (req as AuthedRequest).session.csrf;
-    const gs = g();
+    const gs = defaultsFor(ownerOf(repo));
     const raw = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
     const v = (x: string | null | undefined, k?: string) => esc((k && form ? raw(k) : x) ?? "");
     // Fournisseurs utilisables maintenant (clé, modèle et URL présents), quel que soit l'ordre.
-    const configured = buildProviders(deps.env, providerKeysFrom(deps.secrets), PROVIDER_IDS).map((p) => p.id);
+    const configured = ctx.credentials.providers(ctx.ownership.ownerOfRepo(repo) ?? null, PROVIDER_IDS).map((p) => p.id);
     const opt = (val: string, label: string, cur: string) => `<option value="${val}"${val === cur ? " selected" : ""}>${esc(label)}</option>`;
     const body =
       notice +
@@ -168,19 +202,19 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
 
   app.get("/app/repos/:owner/:name", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const repo = repoOf(req);
-    if (!repo) return reply.code(404).send();
+    if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
     return editPage(req, reply, repo, store.get(repo));
   });
 
   app.post("/app/repos/:owner/:name", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const repo = repoOf(req);
-    if (!repo) return reply.code(404).send();
+    if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
     const body = req.body as Record<string, unknown>;
     const { overrides, errors } = parseRepoForm(body);
     if (!overrides) return editPage(req, reply, repo, store.get(repo), `<p class="error">${errors.map(esc).join("<br>")}</p>`, 400, body);
     store.save(repo, overrides);
     req.log.info({ repo, login: (req as AuthedRequest).session.login }, "réglages du dépôt enregistrés");
-    const usable = buildProviders(deps.env, providerKeysFrom(deps.secrets), store.effective(repo).providerOrder);
+    const usable = ctx.credentials.providers(ownerOf(repo), store.effective(repo).providerOrder);
     const warn = usable.length
       ? ""
       : `<p class="error">Aucun fournisseur de cet ordre n'est configuré : les revues de ce dépôt échoueront.</p>`;
@@ -189,7 +223,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
 
   app.post("/app/repos/:owner/:name/reset", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const repo = repoOf(req);
-    if (!repo) return reply.code(404).send();
+    if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
     store.reset(repo);
     return reply.redirect(`/app/repos/${repo}`);
   });

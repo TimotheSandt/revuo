@@ -1,20 +1,26 @@
 import type { FastifyInstance } from "fastify";
+import { instanceSecretName, userSecretName } from "../accounts/credentials.js";
 import type { SecretStore } from "../db/index.js";
 import { KNOWN_PROVIDERS, type ProviderKeys } from "../providers/index.js";
 import { csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
 
-const secretName = (id: string) => `provider_key:${id}`;
-
-/** Identifiants saisis sur le site ; ils priment sur l'environnement. */
+/** Identifiants de l'instance saisis sur le site ; ils priment sur l'environnement. */
 export function providerKeysFrom(secrets: SecretStore): ProviderKeys {
   const keys: ProviderKeys = {};
   for (const p of KNOWN_PROVIDERS) {
-    const v = secrets.get(secretName(p.id));
+    const v = secrets.get(instanceSecretName(p.id));
     if (v) keys[p.key] = v;
   }
   return keys;
 }
+
+/**
+ * Nom du secret d'une clé pour le compte connecté : clés de l'instance pour un administrateur,
+ * clés du compte pour un membre (USR-03).
+ */
+const secretFor = (req: AuthedRequest, providerId: string) =>
+  req.user.role === "admin" ? instanceSecretName(providerId) : userSecretName(req.user.id, providerId);
 
 /** WEB-09 : saisie, remplacement et retrait des clés des fournisseurs. Une clé n'est jamais réaffichée. */
 export function registerProviderPages(app: FastifyInstance, ctx: WebContext): void {
@@ -22,9 +28,14 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
 
   const page = (req: AuthedRequest, notice = "") => {
     const csrf = req.session.csrf;
+    const admin = req.user.role === "admin";
     const rows = KNOWN_PROVIDERS.map((p) => {
-      const inDb = deps.secrets.get(secretName(p.id)) !== undefined;
-      const inEnv = Boolean(deps.env[p.envVar]);
+      // Serveur de l'instance (Ollama, API compatible) : son URL est dans .env, réservé aux administrateurs.
+      if (!admin && "urlVar" in p) {
+        return `<div class="card"><h2>${esc(p.label.replace(/`/g, ""))}</h2><p class="muted">Serveur de l'instance (URL dans <code>.env</code>) : réservé aux administrateurs.</p></div>`;
+      }
+      const inDb = deps.secrets.get(secretFor(req, p.id)) !== undefined;
+      const inEnv = admin && Boolean(deps.env[p.envVar]);
       const status = inDb
         ? `<span class="ok">Enregistrée sur le site</span>${inEnv ? ` <span class="muted">(remplace ${p.envVar})</span>` : ""}`
         : inEnv
@@ -37,7 +48,9 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
         extra.push(
           model
             ? `Modèle : <code>${esc(model)}</code> <span class="muted">(${p.modelVar})</span>`
-            : `Modèle : <span class="error">absent, renseigner <code>${p.modelVar}</code></span>`,
+            : admin
+              ? `Modèle : <span class="error">absent, renseigner <code>${p.modelVar}</code></span>`
+              : `Modèle : <span class="error">absent, un administrateur doit renseigner <code>${p.modelVar}</code></span>`,
         );
       }
       if ("urlVar" in p) {
@@ -50,7 +63,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
       }
       if ("keyOptional" in p) extra.push(`<span class="muted">Clé facultative (serveur sans authentification).</span>`);
       return (
-        `<div class="card"><h2>${esc(p.label.replace(/`/g, ""))}</h2><p>État de la clé : ${status}</p>` +
+        `<div class="card"><h2>${esc(p.label.replace(/`/g, ""))}</h2><p>État de la clé : ${status.replace("Enregistrée sur le site", admin ? "Enregistrée sur le site" : "Enregistrée pour votre compte")}</p>` +
         extra.map((e) => `<p>${e}</p>`).join("") +
         `<form method="post" action="/app/providers/${p.id}">${csrfField(csrf)}` +
         `<label for="k-${p.id}">${inDb ? "Remplacer la clé" : "Enregistrer une clé"}</label>` +
@@ -65,7 +78,11 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const order = deps.env.PROVIDER_ORDER.map((id) => `<code>${esc(id)}</code>`).join(" → ");
     return (
       notice +
-      `<p>Les clés sont chiffrées en base (AES-256-GCM) et ne sont jamais réaffichées. Une clé enregistrée ici remplace celle de l'environnement.</p>` +
+      (admin
+        ? `<p>Identifiants de l'instance, utilisés pour les dépôts des administrateurs et ceux qui ne sont rattachés à aucun compte. ` +
+          `Les clés sont chiffrées en base (AES-256-GCM) et ne sont jamais réaffichées. Une clé enregistrée ici remplace celle de l'environnement.</p>`
+        : `<p>Vos identifiants, utilisés pour les revues de vos dépôts. Pour l'abonnement Claude, lancez <code>claude setup-token</code> sur votre machine et collez le jeton. ` +
+          `Les clés sont chiffrées en base (AES-256-GCM) et ne sont jamais réaffichées.</p>`) +
       `<p>Ordre de repli (<code>PROVIDER_ORDER</code>) : ${order || '<span class="muted">vide</span>'}</p>` +
       rows
     );
@@ -79,12 +96,14 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
       if (key.length < 8 || key.length > 1000 || /\s/.test(key)) {
         return render(reply, "Fournisseurs d'IA", page(req as AuthedRequest, `<p class="error">Clé invalide.</p>`), req, { status: 400 });
       }
-      deps.secrets.set(secretName(p.id), key);
-      req.log.info({ provider: p.id, login: (req as AuthedRequest).session.login }, "clé de fournisseur enregistrée");
+      const r = req as AuthedRequest;
+      if (r.user.role !== "admin" && "urlVar" in p) return reply.code(403).type("text/plain").send("Réservé aux administrateurs");
+      deps.secrets.set(secretFor(r, p.id), key);
+      req.log.info({ provider: p.id, login: r.session.login, scope: r.user.role === "admin" ? "instance" : "compte" }, "clé de fournisseur enregistrée");
       return render(reply, "Fournisseurs d'IA", page(req as AuthedRequest, `<p class="ok">Clé enregistrée.</p>`), req);
     });
     app.post(`/app/providers/${p.id}/delete`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      deps.secrets.delete(secretName(p.id));
+      deps.secrets.delete(secretFor(req as AuthedRequest, p.id));
       req.log.info({ provider: p.id, login: (req as AuthedRequest).session.login }, "clé de fournisseur retirée");
       return reply.redirect("/app/providers");
     });

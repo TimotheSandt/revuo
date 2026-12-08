@@ -51,6 +51,11 @@ const headersJson = z
     return parsed as Record<string, string>;
   });
 
+const logins = z
+  .string()
+  .default("")
+  .transform((v) => v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+
 const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   /**
@@ -132,11 +137,13 @@ const schema = z.object({
     .string()
     .default("")
     .transform((v) => v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
-  // Comptes GitHub autorisés à se connecter au site (séparés par des virgules). Vide = site fermé.
-  WEB_ALLOWED_LOGINS: z
-    .string()
-    .default("")
-    .transform((v) => v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
+  // Comptes GitHub toujours autorisés à se connecter au site (séparés par des virgules).
+  // Sans ADMIN_LOGINS, ils sont administrateurs (comportement d'avant les comptes).
+  WEB_ALLOWED_LOGINS: logins,
+  // Comptes administrateurs (valident les inscriptions, voient tous les dépôts).
+  ADMIN_LOGINS: logins,
+  // Inscription par GitHub : closed = seulement les comptes de .env, approval = validation par un administrateur, open = libre.
+  SIGNUP_MODE: z.enum(["closed", "approval", "open"]).default("closed"),
   // Durée de vie d'une session du site
   SESSION_TTL_HOURS: z.coerce.number().positive().max(24 * 30).default(12),
 });

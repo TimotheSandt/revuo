@@ -190,7 +190,7 @@ describe("migrations : base d'une branche du jalon 3 antérieure à l'intégrati
       expect(cols("deliveries")).toContain("done");
       expect(cols("repo_settings")).toContain("provider_order");
       expect(again.prepare("SELECT provider_order FROM repo_settings").get()).toEqual({ provider_order: '["gemini"]' });
-      expect((again.prepare("SELECT max(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
+      expect(again.prepare("SELECT id FROM migrations WHERE id = 7").get()).toEqual({ id: 7 });
       again.close();
       expect(() => openDb(path).close()).not.toThrow(); // rejouable
     } finally {

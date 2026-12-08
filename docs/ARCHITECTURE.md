@@ -17,6 +17,8 @@ src/github/     JWT app, jetons d'installation, webhooks, manifeste, polling
 src/review/     pipeline : file, filtres, contexte, prompt, parsing, publication, incrémental
 src/providers/  interface Provider, implémentations, chaîne de repli
 src/notify/     SMTP, Resend
+src/accounts/   comptes (USR-01), propriétaires des installations (USR-02), identifiants par compte (USR-03),
+                partages et limites (USR-04), auteurs autorisés par compte (USR-05)
 src/web/        auth, 2FA, pages
 deploy/         compose, Caddyfile, .env.example
 tests/          unitaires et intégration
@@ -25,6 +27,9 @@ Couches : `web` et `github` appellent `review` ; `review` appelle `providers` et
 
 ## Réglages par dépôt
 `src/review/settings.ts` : valeurs globales tirées de `.env`, surcharges par dépôt en base (table `repo_settings`, champ `NULL` = valeur globale). Le pipeline lit les réglages effectifs à chaque événement. Les clés des fournisseurs saisies sur le site (secrets `provider_key:<id>`) priment sur l'environnement.
+
+## Comptes
+`src/accounts/` (jalon 4). Un compte (`users`) naît à la connexion GitHub selon `SIGNUP_MODE` ; les comptes de `.env` sont toujours actifs. Une installation de l'app (`installations`) appartient à un compte, sinon à l'instance ; le propriétaire d'un dépôt `owner/nom` est celui de l'installation du compte `owner`. Pour chaque revue, `Credentials.setsFor(propriétaire)` donne les jeux d'identifiants essayés dans l'ordre : ceux du compte (ceux de l'instance pour un administrateur) dans sa limite du mois, puis les partages reçus dans leur limite. Chaque fournisseur porte `billing` (compte payeur, partage) enregistré sur l'appel (`reviews.key_owner_id`, `share_id`) : c'est ce qui sert au calcul des limites. Les auteurs autorisés par défaut viennent du compte propriétaire (`AuthorStore`), une surcharge de dépôt les remplace.
 
 ## Mode de revue agent
 `src/review/agent.ts` : Claude Agent SDK sans aucun outil intégré (pas de shell, pas de lecture du disque, pas de réseau). Le modèle explore le dépôt par trois outils d'un serveur MCP en mémoire (`list_files`, `read_file`, `search`) qui lisent l'arbre du commit relu via l'API GitHub (`src/review/repo-reader.ts`). Aucun clone, donc rien à isoler sur le disque du serveur ; les secrets du processus ne sont pas transmis. La recherche applique le motif du modèle dans un `worker_threads` arrêté au bout de 2 s ; le volume lu par revue est borné. En cas d'échec, de réponse non conforme ou sans identifiant Claude, la revue repasse en mode simple.

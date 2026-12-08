@@ -66,7 +66,9 @@ nano .env
 Reportez les deux valeurs générées, puis renseignez :
 - `DOMAIN` et `PUBLIC_URL` (`https://revuo.example.com`) ;
 - `ALLOWED_AUTHORS` : votre login GitHub (et ceux des collaborateurs dont les PR doivent être relues) ;
-- `WEB_ALLOWED_LOGINS` : les logins GitHub autorisés à se connecter au site de configuration (votre login) ;
+- `ADMIN_LOGINS` : votre login GitHub (administrateur du site) ;
+- `SIGNUP_MODE` : `closed` si vous êtes seul (défaut), `approval` pour laisser d'autres personnes s'inscrire avec leur compte GitHub après votre validation (page **Comptes** du site), `open` pour une inscription libre ;
+- `WEB_ALLOWED_LOGINS` (facultatif) : comptes toujours autorisés sans validation. Une installation antérieure aux comptes peut garder cette seule variable : ses comptes restent administrateurs tant que `ADMIN_LOGINS` est vide ;
 - au moins un fournisseur d'IA (section suivante).
 
 **Sauvegardez `MASTER_KEY` dans votre gestionnaire de mots de passe** : sans elle, les secrets en base sont perdus.
@@ -124,14 +126,31 @@ Permissions demandées (minimales) : Metadata (lecture), Contents (lecture), Pul
 ## 9. Se connecter au site
 1. Ouvrez `https://revuo.example.com/login` et cliquez sur **Se connecter avec GitHub**.
 2. Première connexion : scannez le QR code avec une application TOTP (Aegis, 2FAS, 1Password…) et saisissez le code. **Notez les 10 codes de secours** affichés une seule fois.
-3. Page **Dépôts** : réglages propres à chaque dépôt (activer ou non, auteurs autorisés, branches, langue, consignes, publication). Un champ vide reprend la valeur de `.env`.
-4. Page **Fournisseurs** : clés d'IA, jamais réaffichées.
-5. Page **Sécurité** : ajoutez une passkey (Touch ID, Windows Hello, YubiKey) pour vous connecter sans code.
+3. Page **Dépôts** : auteurs autorisés par défaut pour vos dépôts, puis réglages propres à chaque dépôt (activer ou non, auteurs autorisés, branches, langue, consignes, publication). Un champ vide reprend la valeur par défaut.
+4. Page **Fournisseurs** : clés d'IA, jamais réaffichées. Un administrateur gère celles de l'instance ; un membre gère les siennes (voir ci-dessous).
+5. Page **Partages** : limites mensuelles pour vous-même, partage de vos identifiants avec d'autres comptes.
+6. Page **Sécurité** : ajoutez une passkey (Touch ID, Windows Hello, YubiKey) pour vous connecter sans code.
+7. Page **Comptes** (administrateurs) : validation des inscriptions, suspension, propriétaire de chaque installation de l'app.
 
 Le second facteur est obligatoire : aucune page de configuration n'est accessible sans lui. En cas de perte de tous les facteurs (application TOTP, passkeys et codes de secours), effacez-les depuis le serveur puis réinscrivez-vous :
 ```bash
 docker compose exec app node dist/cli/reset-mfa.js VOTRE_LOGIN
 ```
+
+### Plusieurs comptes
+Avec `SIGNUP_MODE=approval` (ou `open`), d'autres personnes peuvent utiliser votre instance avec leur compte GitHub.
+
+**Préalable : rendre l'app publique.** L'app est créée privée (manifeste `public: false`) : seul votre compte peut l'installer. Pour que d'autres comptes GitHub l'installent, ouvrez sur GitHub les réglages de l'app (**Settings > Developer settings > GitHub Apps > <nom de l'app> > Advanced**), puis **Make public**. Cela vaut aussi pour une app créée avant le jalon 4. « Publique » veut seulement dire installable par d'autres comptes : l'accès au site reste réglé par `SIGNUP_MODE` et la page Comptes, et seuls les auteurs autorisés déclenchent une revue.
+
+1. La personne ouvre `/login` et se connecte avec GitHub. Avec `approval`, elle voit « Compte en attente » : validez-la dans **Comptes**.
+2. Elle s'inscrit au second facteur, puis installe l'app GitHub sur ses dépôts (lien de l'app : `https://github.com/apps/<nom de l'app>`). Les dépôts d'une installation appartiennent à la personne qui l'a faite ; un administrateur peut changer ce rattachement dans **Comptes**.
+3. Dans **Fournisseurs**, elle colle ses propres identifiants : jeton `claude setup-token` de son abonnement Claude, ou clé API d'un fournisseur. Les clés de `.env` et les serveurs locaux (Ollama, API compatible) restent réservés aux administrateurs.
+4. Dans **Dépôts**, elle règle les auteurs dont les PR sont relues (par défaut : elle seule).
+5. Dans **Partages**, tout compte peut partager ses identifiants avec des comptes choisis, avec une limite mensuelle en nombre d'appels et en coût estimé ; chacun peut aussi se fixer une limite. Les identifiants partagés sont essayés après les siens.
+
+Chaque compte ne voit que ses dépôts, son historique et ses coûts ; les administrateurs voient tout et utilisent les identifiants de l'instance.
+
+**Mise à jour d'une installation antérieure aux comptes** : rien à changer. Les comptes de `WEB_ALLOWED_LOGINS` restent administrateurs tant que `ADMIN_LOGINS` est vide, `ALLOWED_AUTHORS` reste la liste des auteurs des dépôts de l'instance et des administrateurs, et les clés déjà saisies sur le site restent celles de l'instance. Les installations existantes sont rattachées au compte du même nom (sinon à l'instance) à leur premier événement ou au premier affichage de la page Dépôts.
 
 ## 10. Vérifier de bout en bout
 1. Dans un dépôt où l'app est installée, ouvrez une PR de test avec une modification de code.
@@ -156,19 +175,22 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 |---|---|
 | Livraison GitHub en 401 | Secret de webhook différent : recréez l'app ou vérifiez la base de données restaurée |
 | Livraison en 503 | App non configurée : refaites l'étape 8 |
-| Aucune revue, log « auteur non autorisé » | Ajoutez le login dans `ALLOWED_AUTHORS`, `docker compose up -d` |
+| Aucune revue, log « auteur non autorisé » | Ajoutez le login aux auteurs autorisés (page **Dépôts**) ; pour les dépôts de l'instance, `ALLOWED_AUTHORS` puis `docker compose up -d` |
+| Revue en échec « aucun identifiant d'IA utilisable pour ce compte » | Le propriétaire du dépôt doit enregistrer une clé (page **Fournisseurs**), ou ses limites du mois sont atteintes (page **Partages**) |
 | Log « Aucun fournisseur d'IA configuré » | Aucun fournisseur de `PROVIDER_ORDER` n'est utilisable : renseignez une clé (et le modèle s'il en faut). Les dépôts qui ont leur propre ordre (page **Dépôts**) ne dépendent pas de `PROVIDER_ORDER` |
 | « Configuration invalide : PROVIDER_ORDER… identifiant inconnu » | Corrigez l'orthographe : identifiants listés dans la section « Autres fournisseurs d'IA » |
 | Revue en échec « [ollama] injoignable (…) » | Le serveur local ou le tunnel est coupé, ou `OLLAMA_BASE_URL` est faux : [TUNNELS.md](TUNNELS.md), section Dépannage |
 | Revue échoue avec le jeton d'abonnement | Jeton expiré ou quota atteint : régénérez-le ou ajoutez la clé API en repli |
-| Connexion au site : « Ce compte GitHub n'est pas autorisé » | Ajoutez le login dans `WEB_ALLOWED_LOGINS`, `docker compose up -d` |
+| Connexion au site : « Ce compte GitHub n'est pas autorisé » | Ajoutez le login dans `ADMIN_LOGINS` ou `WEB_ALLOWED_LOGINS`, ou passez `SIGNUP_MODE` à `approval`, puis `docker compose up -d` |
+| Connexion au site : « Compte en attente » | Un administrateur valide le compte dans **Comptes** |
 | GitHub affiche « redirect_uri is not associated » | Ajoutez la Callback URL de l'étape 8 dans les réglages de l'app |
 | Second facteur perdu | `docker compose exec app node dist/cli/reset-mfa.js VOTRE_LOGIN` |
 | Pas de HTTPS | DNS non propagé, ports 80/443 fermés, ou Cloudflare en mode proxy |
 
 ## Sécurité
 - Aucun secret dans les dépôts surveillés : tout est dans `deploy/.env` (droits 600) et la base chiffrée (AES-256-GCM).
-- Site : connexion GitHub réservée à `WEB_ALLOWED_LOGINS`, second facteur obligatoire (TOTP ou passkey), sessions de `SESSION_TTL_HOURS` heures (12 par défaut) dont seule l'empreinte est en base, jetons CSRF, limitation des tentatives (20 par IP et 10 par compte par quart d'heure ; l'adresse client n'est lue dans `X-Forwarded-For` qu'à travers les proxys listés dans `TRUST_PROXY`, par défaut adresses locales et privées : si un autre proxy public précède Caddy, ajoutez son adresse), CSP stricte.
+- Site : connexion GitHub réservée aux comptes de `.env` et aux comptes validés (`SIGNUP_MODE`), second facteur obligatoire (TOTP ou passkey), sessions de `SESSION_TTL_HOURS` heures (12 par défaut) dont seule l'empreinte est en base, jetons CSRF, limitation des tentatives (20 par IP et 10 par compte par quart d'heure ; l'adresse client n'est lue dans `X-Forwarded-For` qu'à travers les proxys listés dans `TRUST_PROXY`, par défaut adresses locales et privées : si un autre proxy public précède Caddy, ajoutez son adresse), CSP stricte.
 - La toute première inscription TOTP se fait juste après la connexion GitHub : faites-la vous-même dès l'installation, sinon quiconque prendrait votre compte GitHub pourrait inscrire son propre facteur.
 - Le contenu des PR est traité comme une donnée non fiable par le prompt. En mode simple, le modèle n'a accès à aucun outil. En mode agent, il n'a que trois outils de lecture du dépôt relu (`list_files`, `read_file`, `search`, bornés en volume et en temps) ; les outils intégrés du SDK (shell, écriture, web) sont désactivés (`tools: []`, à confirmer au premier essai réel, voir `docs/GAPS.md`).
-- Ne relisez que des auteurs de confiance : `ALLOWED_AUTHORS` existe pour cela.
+- Ne relisez que des auteurs de confiance : les auteurs autorisés (page **Dépôts**, `ALLOWED_AUTHORS` pour l'instance) existent pour cela.
+- Un compte validé fait appeler l'IA avec ses propres identifiants : en mode `open`, n'importe quel compte GitHub peut s'inscrire et installer l'app. Préférez `approval` sur une instance publique.

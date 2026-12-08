@@ -18,9 +18,16 @@ export interface CompleteResult {
   usage: Usage;
 }
 
+export interface Billing {
+  keyOwnerId: number | null;
+  shareId: number | null;
+}
+
 /** Interface commune à tous les fournisseurs d'IA. */
 export interface Provider {
   readonly id: string;
+  /** Qui paie l'appel (USR-04) : compte dont ce sont les identifiants (null = instance) et partage utilisé. */
+  readonly billing?: Billing;
   complete(req: CompleteRequest): Promise<CompleteResult>;
 }
 

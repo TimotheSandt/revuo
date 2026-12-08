@@ -5,10 +5,12 @@ import type { SecretStore } from "./db/index.js";
 import { registerSetupRoutes } from "./github/manifest.js";
 import { verifySignature } from "./github/signature.js";
 import { registerWeb, type WebDeps } from "./web/index.js";
+import { registerAdminPages } from "./web/admin.js";
 import { registerHistoryPages } from "./web/history.js";
 import { registerMfa } from "./web/mfa.js";
 import { registerProviderPages } from "./web/providers.js";
 import { registerRepoPages } from "./web/repos.js";
+import { registerSharingPages } from "./web/sharing.js";
 
 export interface WebhookEvent {
   event: string;
@@ -58,6 +60,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     registerRepoPages(app, web);
     registerProviderPages(app, web);
     registerHistoryPages(app, web);
+    registerAdminPages(app, web);
+    registerSharingPages(app, web);
   }
 
   app.get("/healthz", async () => ({ status: "ok" }));
