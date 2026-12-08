@@ -214,7 +214,11 @@ describe("ReviewService : mode agent par dépôt", () => {
     await t.svc.handle("pull_request", "d1", t.ev);
     expect(t.review).toHaveBeenCalledTimes(1);
     expect(t.complete).toHaveBeenCalledTimes(1);
-    expect(t.store.list({ limit: 1, offset: 0 }).rows[0]).toMatchObject({ status: "done", provider: "simple" });
+    const rows = t.store.list({ limit: 10, offset: 0 }).rows;
+    expect(rows.find((r) => r.status === "done")).toMatchObject({ provider: "simple" });
+    // L'appel rejeté a été payé : il reste tracé (revue en échec) avec son coût.
+    expect(rows.find((r) => r.status === "failed")).toMatchObject({ provider: "claude-agent-api", costUsd: 0.1 });
+    expect(rows).toHaveLength(2);
   });
 
   it("un agent trop lent laisse au mode simple sa part du délai", async () => {

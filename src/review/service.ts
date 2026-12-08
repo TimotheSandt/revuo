@@ -273,7 +273,15 @@ export class ReviewService {
     }
     try {
       const res = await agent.review({ system: req.system, user: req.user, reader: new RepoReader(api, repo, sha), signal: req.signal });
-      parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
+      try {
+        parseReviewOutput(res.text); // une réponse non conforme passe aussi au mode simple
+      } catch (e) {
+        // L'appel a été payé : il est tracé à part (revue en échec) pour compter dans les coûts et les limites du mois.
+        const id = this.d.store.begin(repo, number, sha, "agent:rejected", true, "review", ownerId)!;
+        this.d.store.recordUsage(id, { provider: res.providerId, model: res.model, usage: res.usage, billing: agent.billing });
+        this.d.store.fail(id, `réponse de l'agent non conforme, repli sur le mode simple : ${e instanceof Error ? e.message : String(e)}`);
+        throw e;
+      }
       return { ...res, billing: agent.billing };
     } catch (e) {
       if (overall.aborted) throw e; // délai global écoulé : plus de temps pour le mode simple

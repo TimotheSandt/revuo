@@ -98,6 +98,42 @@ describe("limites et partages (USR-04)", () => {
     expect(t.creds.providers(bob, t.env.PROVIDER_ORDER).every((p) => p.billing?.keyOwnerId === null)).toBe(true);
   });
 
+  it("réservation atomique : les appels en cours comptent dans la limite", async () => {
+    const t = setup();
+    const bob = t.add("bob");
+    t.secrets.set(userSecretName(bob, "gemini"), "cle-gemini-bob");
+    t.shares.setSelfLimits(bob, { maxCalls: 2, maxCostUsd: null });
+    const [own] = t.creds.setsFor(bob);
+    expect(t.creds.reserve(own!)).toBe(true);
+    expect(t.creds.reserve(own!)).toBe(true);
+    expect(t.creds.reserve(own!)).toBe(false); // deux appels en vol = limite atteinte
+    t.creds.release(own!);
+    await new Promise((r) => setImmediate(r));
+    expect(t.creds.reserve(own!)).toBe(true);
+    for (let i = 0; i < 3; i++) t.creds.release(own!);
+    await new Promise((r) => setImmediate(r));
+    // Limite de coût : un seul appel à la fois.
+    t.shares.setSelfLimits(bob, { maxCalls: null, maxCostUsd: 5 });
+    const [set] = t.creds.setsFor(bob);
+    let release!: () => void;
+    const first = t.creds.guarded(set!, "gemini", () => new Promise<string>((r) => (release = () => r("ok"))));
+    await expect(t.creds.guarded(set!, "gemini", async () => "deux")).rejects.toThrow(/limite mensuelle/);
+    release();
+    await expect(first).resolves.toBe("ok");
+  });
+
+  it("identifiants de l'instance partagés à un membre : sans les serveurs locaux", () => {
+    const db = openDb(":memory:");
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", GEMINI_API_KEY: "cle-gemini", OLLAMA_BASE_URL: "http://10.0.0.2:11434/v1", OLLAMA_MODEL: "qwen", PROVIDER_ORDER: "gemini,ollama" });
+    const add = (login: string) => Number(db.prepare("INSERT INTO users (login, github_id, role, status) VALUES (?,?, 'member', 'active')").run(login, Math.floor(Math.random() * 1e9)).lastInsertRowid);
+    const creds = new Credentials(db, env, new SecretStore(db, masterKey));
+    const admin = add("timothe");
+    const bob = add("bob");
+    creds.shares.upsert(admin, "bob", { maxCalls: null, maxCostUsd: null });
+    expect(creds.providers(admin, env.PROVIDER_ORDER).map((p) => p.id)).toEqual(["gemini", "ollama"]);
+    expect(creds.providers(bob, env.PROVIDER_ORDER).map((p) => p.id)).toEqual(["gemini"]);
+  });
+
   it("le pipeline enregistre qui a payé l'appel", async () => {
     const t = setup();
     const alice = t.add("alice");
