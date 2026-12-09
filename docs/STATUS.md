@@ -157,7 +157,7 @@ Changements de comportement : ces variables de `.env` ne sont plus lues (copiée
 Plan pas à pas pour essayer `dev` sur un VPS contre un vrai GitHub et de vrais modèles, avec journal à remplir : [ESSAI-VPS.md](ESSAI-VPS.md). **Absent** : essai pas encore fait (2026-12-08).
 
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (19 fichiers, 224 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (lot USR-06).
+`npm run typecheck`, `npm run lint`, `npm test` (19 fichiers, 227 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (lot USR-06, puis correctif CSRF derrière proxy).
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
 Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 

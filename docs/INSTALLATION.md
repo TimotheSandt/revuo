@@ -170,6 +170,7 @@ Si le domaine passe par Cloudflare en nuage orange, nginx peut présenter un **c
   - Correctif : ajoutez `ssl_ecdh_curve X25519:prime256v1:secp384r1;` dans le bloc `http { }` de `/etc/nginx/nginx.conf`, à côté de `ssl_protocols`. Puis lancez `sudo nginx -t && sudo systemctl restart nginx`.
   - La placer dans le bloc `server` de Revuo ne suffit pas quand d'autres sites partagent le port 443 : la poignée de main suit les réglages du serveur par défaut de ce port.
   - Une fois le problème réglé, retirez la ligne `error_log … info`.
+- **N'ajoutez pas `Referrer-Policy`** dans nginx (ni ailleurs) : l'app envoie déjà `same-origin`, et un second en-tête `no-referrer` l'emporte. Le navigateur envoie alors `Origin: null` sur chaque formulaire, et l'app les refuse tous avec « Jeton CSRF invalide ».
 - **Défis anti-bot.** Si `curl https://revuo.example.com/healthz` renvoie une page « Just a moment... » au lieu de `{"status":"ok"}`, Cloudflare impose un défi JavaScript. GitHub ne sait pas le résoudre : les webhooks seraient perdus et aucune revue ne partirait. À régler dans Cloudflare :
   - **Security > Bots** : désactivez **Bot Fight Mode**. Sur l'offre gratuite, une règle ne peut pas l'exclure pour un chemin ; c'est tout ou rien pour le domaine.
   - **Security > WAF > Custom rules** : créez une règle, action **Skip**, cochez tout ce qui est proposé (règles personnalisées restantes, limitation de débit, règles gérées, Security Level, Browser Integrity Check…), expression `(http.request.uri.path eq "/webhooks/github") or (http.request.uri.path eq "/healthz")`. Placez-la en premier.
@@ -257,6 +258,7 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 | Caddy : `lookup … on 127.0.0.53:53: connection refused` | Les conteneurs ne résolvent pas les noms : clé `dns` de `/etc/docker/daemon.json` (étape 4) |
 | `address already in use` sur le port 80 ou 443 | Un nginx ou Apache occupe les ports : variante « derrière un nginx existant » (étape 7), ou désactivez-le |
 | Boucle de redirections (`ERR_TOO_MANY_REDIRECTS`) | Cloudflare en SSL « Flexible » : passez en Full (strict) |
+| « Jeton CSRF invalide » en validant un formulaire (2FA, réglages) | Un proxy ajoute `Referrer-Policy: no-referrer` : le navigateur envoie alors `Origin: null` et l'app refuse. Retirez cet en-tête de nginx ou Caddy ; l'app pose déjà `same-origin` |
 | Webhook GitHub en 413 | nginx : `client_max_body_size 10m` manquant |
 | Cloudflare 525, `bad cipher` dans le journal de nginx | `ssl_ecdh_curve X25519:prime256v1:secp384r1;` dans le bloc `http` de `nginx.conf` (variante nginx, « Erreur 525 ») |
 | Page « Just a moment... » au lieu de `{"status":"ok"}` | Défi anti-bot de Cloudflare : Bot Fight Mode coupé et règle WAF Skip (variante nginx, « Défis anti-bot ») |
