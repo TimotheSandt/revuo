@@ -94,9 +94,12 @@ describe("page Fournisseurs par compte (USR-03)", () => {
     const bob = new Browser(t.app);
     await enroll(bob, t.clock);
     const page = await bob.get("/app/providers");
-    expect(page.body).toContain("Vos réglages");
+    expect(page.body).toContain("Vos fournisseurs d'IA");
     expect(page.body).not.toContain("OLLAMA_BASE_URL"); // serveur interne de l'instance : ni affiché ni utilisable
-    expect(page.body).toContain('action="/app/providers/ollama/endpoint"');
+    expect(page.body).not.toContain("/app/providers/ollama\""); // pas « ajouté » par l'URL interne de l'instance
+    const ollamaPage = await bob.get("/app/providers/ollama");
+    expect(ollamaPage.body).toContain('action="/app/providers/ollama/endpoint"');
+    expect(ollamaPage.body).not.toContain("OLLAMA_BASE_URL");
     const csrf = csrfOf(page.body);
     const ok = await bob.post("/app/providers/claude-api", { _csrf: csrf, key: "cle-de-bob-123456" });
     expect(ok.body).toContain("Enregistrée pour votre compte");
@@ -122,8 +125,9 @@ describe("page Fournisseurs par compte (USR-03)", () => {
     const admin = new Browser(t.app);
     await enroll(admin, t.clock);
     const page = await admin.get("/app/providers");
-    expect(page.body).toContain("Réglages de l'instance");
-    expect(page.body).toContain("définie dans <code>OLLAMA_BASE_URL</code>");
+    expect(page.body).toContain("Fournisseurs de l'instance");
+    expect(page.body).toContain("<code>OLLAMA_BASE_URL</code>"); // ajouté d'office : URL interne de .env
+    expect((await admin.get("/app/providers/ollama")).body).toContain("définie dans <code>OLLAMA_BASE_URL</code>");
     await admin.post("/app/providers/gemini", { _csrf: csrfOf(page.body), key: "cle-gemini-instance" });
     expect(t.secrets.get(instanceSecretName("gemini"))).toBe("cle-gemini-instance");
   });

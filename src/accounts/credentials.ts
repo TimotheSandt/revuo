@@ -24,8 +24,14 @@ export interface SourcedProvider extends Provider {
   readonly source: CredentialSet;
 }
 
-/** Réglages d'un fournisseur saisis sur le site, tous chiffrés en base : clé, modèle, URL et en-têtes (Ollama, API compatible). */
-export type ProviderItem = "key" | "model" | "url" | "headers";
+/**
+ * Réglages d'un fournisseur saisis sur le site, tous chiffrés en base : clé, modèle, URL et en-têtes (Ollama, API compatible),
+ * et nom libre donné à l'ajout (affichage seulement).
+ */
+export type ProviderItem = "key" | "model" | "url" | "headers" | "name";
+
+/** Tous les réglages d'un fournisseur, pour le retirer d'un coup. */
+export const PROVIDER_ITEMS: readonly ProviderItem[] = ["key", "model", "url", "headers", "name"];
 
 const itemPart = (item: ProviderItem) => (item === "key" ? "provider_key" : `provider_${item}`);
 /** Réglages de l'instance saisis par un administrateur (WEB-09). */

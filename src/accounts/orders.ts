@@ -33,6 +33,12 @@ export class ProviderOrderStore {
     else this.db.prepare("UPDATE users SET provider_order = ? WHERE id = ?").run(v === null ? null : JSON.stringify(v), userId);
   }
 
+  /** Enregistre un ordre vide : aucun fournisseur (après les avoir tous retirés de l'ordre sur le site). */
+  saveEmpty(userId: number | null): void {
+    if (usesInstance(this.db, this.env, userId)) this.instance.set("provider_order", []);
+    else this.db.prepare("UPDATE users SET provider_order = '[]' WHERE id = ?").run(userId);
+  }
+
   /** Ordre par défaut des dépôts de ce compte (null = instance). */
   defaultFor(ownerId: number | null): string[] {
     return this.saved(ownerId) ?? [...PROVIDER_IDS];

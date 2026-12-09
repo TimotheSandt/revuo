@@ -170,7 +170,7 @@ describe("pages Dépôts", () => {
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/repos/o/r");
-    expect(page.body).toContain("<code>claude-api</code>, ");
+    expect(page.body).toContain("<code>claude-api</code> (Claude (clé API)), ");
     expect(page.body).toContain("<code>gemini</code> (non configuré)");
     const csrf = csrfOf(page.body);
     const none = await b.post("/app/repos/o/r", { _csrf: csrf, enabled: "on", provider_order: "gemini mistral" });
@@ -202,7 +202,7 @@ describe("clés des fournisseurs (WEB-09)", () => {
     const { app, clock, db, secrets, env } = makeApp();
     const b = new Browser(app);
     await enroll(b, clock);
-    const page = await b.get("/app/providers");
+    const page = await b.get("/app/providers/claude-api");
     expect(page.body).toContain("Absente");
     const key = "sk-ant-api03-SECRET-VALUE-123";
     const r = await b.post("/app/providers/claude-api", { _csrf: csrfOf(page.body), key });
@@ -234,11 +234,14 @@ describe("clés des fournisseurs (WEB-09)", () => {
     const { app, clock, secrets, env } = makeApp({ OPENAI_COMPAT_BASE_URL: "http://vllm-interne:8000/v1" });
     const b = new Browser(app);
     await enroll(b, clock);
+    const choice = await b.get("/app/providers/new");
+    for (const label of ["Mistral", "Google Gemini", "OpenAI", "OpenRouter", "Ollama", "Autre API compatible OpenAI"]) expect(choice.body).toContain(label);
+    expect(choice.body).toContain("Déjà ajouté"); // l'API compatible, ajoutée d'office par son URL de .env
+    expect((await b.get("/app/providers/new?type=gemini")).body).toContain('value="gemini-2.5-flash"');
     const page = await b.get("/app/providers");
-    for (const label of ["Mistral", "Google Gemini", "OpenAI", "OpenRouter", "Ollama", "vLLM"]) expect(page.body).toContain(label);
-    expect(page.body).toContain("gemini-2.5-flash");
+    expect(page.body).toContain("<code>OPENAI_COMPAT_BASE_URL</code>");
     expect(page.body).toContain("aucun : choisissez-en un");
-    expect(page.body).toContain("définie dans <code>OPENAI_COMPAT_BASE_URL</code>");
+    expect((await b.get("/app/providers/openai-compatible")).body).toContain("définie dans <code>OPENAI_COMPAT_BASE_URL</code>");
     expect(page.body).not.toContain("vllm-interne");
     await b.post("/app/providers/gemini", { _csrf: csrfOf(page.body), key: "fausse-cle-gemini" });
     expect(providerKeysFrom(secrets)).toEqual({ geminiApiKey: "fausse-cle-gemini" });
@@ -248,7 +251,7 @@ describe("clés des fournisseurs (WEB-09)", () => {
     expect((await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "gpt 5; rm" })).statusCode).toBe(400);
     await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "gpt-5.1" });
     expect(buildProviders(env, providerKeysFrom(secrets), ["gemini", "openai"]).map((p) => p.id)).toEqual(["gemini", "openai"]);
-    expect((await b.get("/app/providers")).body).toContain("<code>gpt-5.1</code> <span class=\"muted\">(choisi sur le site)</span>");
+    expect((await b.get("/app/providers")).body).toContain("<code>gpt-5.1</code>");
     await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "" });
     expect(providerKeysFrom(secrets).models).toBeUndefined();
   });
