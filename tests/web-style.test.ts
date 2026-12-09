@@ -21,4 +21,13 @@ describe("style du site (direction « Éditorial doux »)", () => {
     expect(css).toContain("url(/static/fonts/jakarta.woff2)");
     expect(css).not.toMatch(/https?:\/\//);
   });
+
+  it("les pages lient la feuille de style par une adresse versionnée, mise en cache seulement sous ce nom", async () => {
+    const { app } = makeApp();
+    const page = (await app.inject({ method: "GET", url: "/login" })).body;
+    const href = /href="(\/static\/app\.css\?v=[0-9a-f]{12})"/.exec(page)?.[1];
+    expect(href).toBeDefined();
+    expect((await app.inject({ method: "GET", url: href! })).headers["cache-control"]).toContain("immutable");
+    expect((await app.inject({ method: "GET", url: "/static/app.css" })).headers["cache-control"]).toBe("no-cache");
+  });
 });

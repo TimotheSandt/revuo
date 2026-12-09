@@ -13,7 +13,7 @@ import { Credentials } from "../accounts/credentials.js";
 import { ProviderOrderStore } from "../accounts/orders.js";
 import { RepoModeStore } from "../accounts/repo-mode.js";
 import type { Scope } from "../review/store.js";
-import { CSS, esc, layout } from "./html.js";
+import { CSS, CSS_VERSION, esc, layout } from "./html.js";
 
 /** Fichiers de polices servis sous /static/fonts/ (noms repris par les @font-face de html.ts). */
 const FONT_FILES: Record<string, string> = {
@@ -212,7 +212,12 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     return reply.type("font/woff2").header("cache-control", "public, max-age=604800, immutable").send(buf);
   });
 
-  app.get("/static/app.css", async (_req, reply) => reply.type("text/css").header("cache-control", "public, max-age=3600").send(CSS));
+  // Adresse versionnée (`?v=` = CSS_VERSION) : longue durée si la version demandée est la bonne, sinon pas de cache.
+  app.get("/static/app.css", async (request, reply) => {
+    const v = (request.query as { v?: unknown }).v;
+    const cache = v === CSS_VERSION ? "public, max-age=31536000, immutable" : "no-cache";
+    return reply.type("text/css").header("cache-control", cache).send(CSS);
+  });
 
   app.get("/", async (_req, reply) => reply.redirect("/app"));
 

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /** Échappement HTML : toute donnée insérée dans une page passe par ici. */
 export const esc = (s: string | number | null | undefined): string =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -50,7 +52,7 @@ export function layout(title: string, body: string, user?: LayoutUser, opts: { s
   const scripts = (opts.scripts ?? []).map((s) => `<script src="${esc(s)}" defer></script>`).join("");
   const head =
     `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(title)} · Revuo</title>` +
-    `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css">${scripts}</head>`;
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css?v=${CSS_VERSION}">${scripts}</head>`;
   const brand = `<a class="brand" href="/app">Revuo</a>`;
   if (!user) {
     return `${head}<body class="guest"><main class="guest-card">${brand}<h1>${esc(title)}</h1>${body}</main></body></html>`;
@@ -170,3 +172,9 @@ dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:.4rem 1rem;margin:.
 details>summary{cursor:pointer;font-weight:700;margin:.2rem 0}details[open]>summary{margin-bottom:.8rem}
 .repo-name{font-family:var(--serif);font-size:1.12rem;color:var(--fg);text-decoration:none}.repo-name:hover{color:var(--accent)}
 `;
+
+/**
+ * Empreinte de la feuille de style, ajoutée à son URL : un changement de style change l'adresse,
+ * donc ni le navigateur ni un proxy (Cloudflare met les .css en cache) ne servent l'ancienne version.
+ */
+export const CSS_VERSION = createHash("sha256").update(CSS).digest("hex").slice(0, 12);
