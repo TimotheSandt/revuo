@@ -192,7 +192,7 @@ Permissions demandées (minimales) : Metadata (lecture), Contents (lecture), Pul
 
 ## 9. Se connecter au site
 1. Ouvrez `https://revuo.example.com/login` et cliquez sur **Se connecter avec GitHub**.
-2. Première connexion : scannez le QR code avec une application TOTP (Aegis, 2FAS, 1Password…) et saisissez le code. **Notez les 10 codes de secours** affichés une seule fois.
+2. Première connexion : scannez le QR code avec une application TOTP (Aegis, 2FAS, 1Password…) et saisissez le code. **Notez ou téléchargez les 10 codes de secours** (bouton « Télécharger », fichier `revuo-codes-secours.txt`) : ils ne sont affichés qu'une fois.
 3. Page **Fournisseurs** : clés d'IA (jamais réaffichées), modèles, ordre de repli par défaut, URL de votre propre Ollama ou vLLM. Un administrateur gère ceux de l'instance ; un membre gère les siens (voir ci-dessous).
 4. Page **Dépôts** : auteurs autorisés par défaut pour vos dépôts (par défaut : vous seul), auteurs des dépôts de l'instance (administrateurs), puis réglages propres à chaque dépôt (activer ou non, auteurs autorisés, branches, langue, consignes, publication, ordre des fournisseurs). Un champ vide reprend la valeur par défaut.
 5. Page **Partages** : limites mensuelles pour vous-même, partage de vos identifiants avec d'autres comptes.
