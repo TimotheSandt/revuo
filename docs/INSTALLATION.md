@@ -164,7 +164,13 @@ Si le domaine passe par Cloudflare en nuage orange, nginx peut présenter un **c
    ```
 - **Adresse réelle du visiteur.** Cloudflare la transmet dans `CF-Connecting-IP`. L'exemple la fait reprendre par nginx (`real_ip_header CF-Connecting-IP` et un `set_real_ip_from` par plage de Cloudflare, liste sur https://www.cloudflare.com/ips/ à recopier quand elle change), puis la passe à l'app dans `X-Forwarded-For`. L'app s'en sert pour limiter les tentatives de connexion (OAuth, 2FA) par visiteur et pour ses journaux ; sans ce réglage, tous les visiteurs auraient l'adresse d'un relais Cloudflare et se partageraient la même limite.
 - L'exemple remplace `X-Forwarded-For` au lieu de l'allonger : un en-tête inventé par le client n'atteint jamais l'app.
-- nginx 1.24 (Ubuntu 24.04) accepte `listen 443 ssl http2` ; une version plus récente l'accepte aussi, avec un avertissement qui conseille `http2 on;`.
+- L'exemple utilise `http2 on;` (nginx 1.25.1 ou plus récent). Si `nginx -t` refuse cette ligne (nginx 1.24 d'Ubuntu 24.04), remplacez-la par `listen 443 ssl http2;` et `listen [::]:443 ssl http2;` ; à l'inverse, cette ancienne forme donne sur un nginx récent l'avertissement « the "listen ... http2" directive is deprecated », sans gravité.
+- **Défis anti-bot.** Si `curl https://revuo.example.com/healthz` renvoie une page « Just a moment... » au lieu de `{"status":"ok"}`, Cloudflare impose un défi JavaScript. GitHub ne sait pas le résoudre : les webhooks seraient perdus et aucune revue ne partirait. À régler dans Cloudflare :
+  - **Security > Bots** : désactivez **Bot Fight Mode**. Sur l'offre gratuite, une règle ne peut pas l'exclure pour un chemin ; c'est tout ou rien pour le domaine.
+  - **Security > WAF > Custom rules** : créez une règle, action **Skip**, cochez tout ce qui est proposé (règles personnalisées restantes, limitation de débit, règles gérées, Security Level, Browser Integrity Check…), expression `(http.request.uri.path eq "/webhooks/github") or (http.request.uri.path eq "/healthz")`. Placez-la en premier.
+  - Le mode **I'm Under Attack** et un **Security Level** élevé défient aussi les visiteurs ; la règle Skip ci-dessus en exempte les webhooks.
+  - Le webhook reste protégé : l'app refuse (401) toute requête sans la bonne signature HMAC, calculée avec le secret créé avec l'app GitHub.
+  - Vérification : relancez `curl` sur `/healthz`, puis dans l'app GitHub, **Advanced > Recent Deliveries**, **Redeliver** une livraison : la réponse doit être 2xx, pas 403 ni 503.
 - Option : **Authenticated Origin Pulls** (Cloudflare présente un certificat client) pour refuser tout accès direct qui contourne Cloudflare ; ou réservez les ports 80/443 aux plages de Cloudflare dans le pare-feu.
 
 ## 8. Créer l'app GitHub (un clic)
