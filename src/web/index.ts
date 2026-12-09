@@ -23,6 +23,8 @@ export interface WebDeps {
   now?: () => number;
   /** Dépôts où l'app GitHub est installée (page Dépôts). */
   listRepos?: () => Promise<{ fullName: string; private: boolean; installationId?: number }[]>;
+  /** Relance une revue de PR (bouton de l'historique) ; absent : bouton masqué. */
+  rerunReview?: (repo: string, pr: number, by: string) => "queued" | "disabled" | "no-installation";
 }
 
 export interface AuthedRequest extends FastifyRequest {

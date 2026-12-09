@@ -43,6 +43,7 @@ const app = buildServer({
   db,
   listRepos: () => getClient().listInstallationRepos(),
   onWebhook: (e) => holder.service!.handle(e.event, e.deliveryId, e.payload),
+  rerunReview: (repo, pr, by) => holder.service!.rerun(repo, pr, by),
 });
 
 const reviewStore = new ReviewStore(db);

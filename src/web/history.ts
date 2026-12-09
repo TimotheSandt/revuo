@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { ReviewStore, type ReviewRow, type UsageRow } from "../review/store.js";
-import { esc } from "./html.js";
+import { csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
 
 const PAGE = 50;
@@ -98,8 +98,15 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     if (!r) return render(reply, "Revue introuvable", `<p><a href="/app/reviews">← Historique</a></p>`, req, { status: 404 });
     const sev: Record<string, number> = { critical: 0, major: 1, minor: 2, nit: 3 };
     const findings = [...r.findings].sort((a, b) => (sev[a.severity] ?? 9) - (sev[b.severity] ?? 9));
+    const slug = deps.secrets.get("github_app_slug");
+    const rerun =
+      deps.rerunReview && ctx.canSeeRepo(req, r.repo)
+        ? `<form method="post" action="/app/reviews/${r.id}/rerun" class="inline">${csrfField((req as AuthedRequest).session.csrf)}` +
+          `<button type="submit"${r.status === "failed" ? "" : ' class="secondary"'} title="Revue de l'état actuel de la PR, même si ce commit a déjà été relu">Relancer la revue</button></form>`
+        : "";
     const body =
       `<p><a href="/app/reviews">← Historique</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">${esc(r.repo)} #${r.prNumber} sur GitHub</a></p>` +
+      (rerun ? `<p>${rerun}${slug ? ` <span class="hint">ou, sur GitHub, commentez <code>@${esc(slug)} review</code> dans la PR</span>` : ""}</p>` : "") +
       `<table><tr><th>Type</th><td>${r.kind === "question" ? "réponse à une mention" : "revue"} (${esc(r.trigger)})</td></tr>` +
       `<tr><th>Statut</th><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td></tr>` +
       `<tr><th>Commit</th><td><code>${esc(r.headSha.slice(0, 12))}</code></td></tr>` +
@@ -117,6 +124,21 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
           `</tbody></table>`
         : "");
     return render(reply, `Revue #${r.id}`, body, req);
+  });
+
+  app.post("/app/reviews/:id/rerun", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const r = Number.isSafeInteger(id) && id > 0 ? store.get(id, ctx.scopeOf(req)) : undefined;
+    if (!r || !deps.rerunReview || !ctx.canSeeRepo(req, r.repo)) {
+      return render(reply, "Revue introuvable", `<p><a href="/app/reviews">← Historique</a></p>`, req, { status: 404 });
+    }
+    const outcome = deps.rerunReview(r.repo, r.prNumber, (req as AuthedRequest).session.login);
+    const back = `<p><a href="/app/reviews?${new URLSearchParams({ repo: r.repo })}">← Revues de ${esc(r.repo)}</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">PR #${r.prNumber} sur GitHub</a></p>`;
+    if (outcome === "queued") {
+      return render(reply, "Revue relancée", `<p class="ok">La revue de ${esc(r.repo)} #${r.prNumber} est en file. Elle apparaîtra dans l'historique, puis sur GitHub, d'ici quelques minutes.</p>${back}`, req);
+    }
+    const why = outcome === "disabled" ? "la revue est désactivée pour ce dépôt (page Dépôts)" : "l'app GitHub n'est plus installée sur ce compte";
+    return render(reply, "Revue non relancée", `<p class="error">Impossible de relancer : ${why}.</p>${back}`, req, { status: 409 });
   });
 
   const PERIODS: Record<string, [string, number | undefined]> = { "7": ["7 jours", 7], "30": ["30 jours", 30], "90": ["90 jours", 90], all: ["Tout", undefined] };

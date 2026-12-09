@@ -36,7 +36,7 @@ export interface ServiceDeps {
   /** Relecteur du mode agent ; undefined si aucun identifiant Claude n'est disponible. */
   agent?: (order: readonly string[], ownerId: number | null) => (Pick<AgentReviewer, "review"> & { billing?: Billing }) | undefined;
   /** Rattachement des installations aux comptes du site (USR-02) ; absent = tout appartient à l'instance. */
-  ownership?: Pick<OwnershipStore, "record" | "remove" | "ownerOf">;
+  ownership?: Pick<OwnershipStore, "record" | "remove" | "ownerOf" | "byAccount">;
 }
 
 interface InstallationPayload {
@@ -62,7 +62,7 @@ interface CommentPayload {
 }
 
 const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review"]);
-const REVIEW_WORDS = /^(review|relis|relire|relecture|revue|re-?review)\b/i;
+const REVIEW_WORDS = /^(full\s+review|review|relis|relire|relecture|revue|re-?review|relance)\b/i;
 
 /** Part du délai de revue accordée au mode agent avant le repli sur le mode simple. */
 export const AGENT_TIME_SHARE = 0.6;
@@ -198,6 +198,21 @@ export class ReviewService {
         throw e;
       }
     });
+  }
+
+  /**
+   * Relance demandée depuis le site : revue forcée de l'état actuel de la PR, même commit déjà relu compris.
+   * La revue part en file (même file que les webhooks) ; seul le résultat de la mise en file est renvoyé.
+   */
+  rerun(repo: string, number: number, by: string): "queued" | "disabled" | "no-installation" {
+    const installation = this.d.ownership?.byAccount(repo.split("/")[0] ?? "");
+    if (!installation) return "no-installation";
+    if (!this.settings(repo).enabled) return "disabled";
+    this.d.log.info({ repo, number, by }, "revue relancée depuis le site");
+    this.queue
+      .enqueue(`${repo}#${number}`, () => this.reviewPull(installation.id, repo, number, "site", true))
+      .catch((e) => this.d.log.error({ err: e, repo, number }, "échec de la revue relancée depuis le site"));
+    return "queued";
   }
 
   /** Revue complète ou incrémentale d'une PR, puis publication. */
