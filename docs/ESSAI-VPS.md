@@ -1,0 +1,209 @@
+# Essai réel de `dev` sur un VPS
+
+But : faire tourner `dev` (jalons 1 à 4) contre un vrai GitHub et de vrais modèles, cocher ou corriger chaque point « non vérifié » de [GAPS.md](GAPS.md), puis décider de la fusion `dev` → `main` et du tag `v0.3.0`.
+
+Durée : une demi-journée (installation 45 min, fournisseurs 1 h, comptes 45 min, le reste en observation).
+Remplacez `revuo.example.com`, `vous` et `vous/revuo-essai` par vos valeurs. Chaque étape a un résultat attendu : notez l'écart dans le journal en fin de page.
+
+## 0. Préparer avant de commencer
+| À avoir | Pourquoi |
+|---|---|
+| Un VPS Ubuntu 24.04 et un sous-domaine | [INSTALLATION.md](INSTALLATION.md) étapes 1 à 4 |
+| Un **second compte GitHub** (le vôtre secondaire ou celui d'une personne de confiance) | Tester l'inscription, la validation, la propriété des dépôts et les partages (étape 6) |
+| Un dépôt de test vide, par exemple `vous/revuo-essai` | Ne pas mélanger l'essai et vos vrais dépôts |
+| Les identifiants des fournisseurs à tester (tableau de l'étape 4) | Un appel réel par fournisseur |
+| Une application TOTP et, si possible, un appareil à passkey (Touch ID, Windows Hello, YubiKey avec PIN) | Second facteur sur appareil réel |
+
+Les clés ne passent **jamais** par une ligne de commande, un ticket ou une PR : seulement dans `deploy/.env` (droits 600) ou sur la page **Fournisseurs**.
+
+## 1. Installer `dev` sur le VPS
+Suivez [INSTALLATION.md](INSTALLATION.md) étapes 1 à 7, avec une seule différence à l'étape 5 : récupérez la branche `dev`.
+```bash
+git clone -b dev https://github.com/TimotheSandt/revuo.git
+cd revuo/deploy
+git log --oneline -1          # noter le commit essayé dans le journal
+```
+Serveur déjà installé depuis `main` : `cd ~/revuo && git fetch origin dev && git switch dev && cd deploy && docker compose up -d --build`. Les migrations 7 à 12 s'appliquent au démarrage.
+
+Pour la première passe, `.env` minimal :
+```env
+DOMAIN=revuo.example.com
+PUBLIC_URL=https://revuo.example.com
+MASTER_KEY=...            # openssl rand -base64 32, copiée dans le gestionnaire de mots de passe
+SETUP_TOKEN=...           # openssl rand -hex 24
+APP_NAME=Revuo            # changer si le nom est pris sur GitHub (ex. Revuo-Timothe)
+ALLOWED_AUTHORS=vous
+ADMIN_LOGINS=vous
+SIGNUP_MODE=closed        # passé à approval à l'étape 6
+ANTHROPIC_API_KEY=...     # ou CLAUDE_CODE_OAUTH_TOKEN ; au moins un fournisseur
+PROVIDER_ORDER=claude-api
+LOG_LEVEL=info
+```
+Attendu :
+- [ ] `docker compose ps` : `app` (healthy), `caddy` Up.
+- [ ] `curl -s https://revuo.example.com/healthz` → `{"status":"ok"}` avec un certificat valide (`curl -v` sans `-k`). Coche le point GAPS « certificat HTTPS par Caddy ».
+- [ ] `docker compose logs app | head -50` : aucune erreur de configuration, aucune clé en clair.
+
+## 2. App GitHub et connexion
+1. [INSTALLATION.md](INSTALLATION.md) étape 8 : `/setup?token=...`, création de l'app, installation sur **le seul** dépôt `vous/revuo-essai`. Retirez ensuite `SETUP_TOKEN` et `docker compose up -d`.
+   - [ ] Retour sur le serveur sans erreur, redirection vers l'installation (coche « flux manifeste jamais testé contre github.com »).
+   - [ ] `/setup` répond ensuite 404 ou refus.
+2. Notez le slug de l'app : URL `https://github.com/apps/<slug>`. La mention est `@<slug>` (ici `@revuo`).
+3. **Rendre l'app publique** (nécessaire pour l'étape 6) : GitHub > Settings > Developer settings > GitHub Apps > l'app > Advanced > **Make public**.
+4. [INSTALLATION.md](INSTALLATION.md) étape 9 : connexion OAuth, inscription TOTP, codes de secours notés.
+   - [ ] Connexion par GitHub réussie (coche « OAuth testé avec un faux fetch »).
+   - [ ] Déconnexion puis reconnexion avec le code TOTP, puis avec un code de secours (il ne marche qu'une fois).
+   - [ ] Page **Sécurité** : passkey ajoutée sur un appareil réel, connexion avec elle (coche « passkeys pas testées sur un appareil réel »). Une clé sans PIN doit être refusée.
+   - [ ] `docker compose exec app node dist/cli/reset-mfa.js vous` puis reconnexion : l'inscription TOTP est redemandée.
+
+## 3. Première revue (Claude, mode simple)
+Préparez une PR avec de vrais défauts, depuis votre PC :
+```bash
+gh repo clone vous/revuo-essai && cd revuo-essai
+git switch -c essai/bug-1
+cat > calc.js <<'EOF'
+// Moyenne d'une liste de nombres
+function moyenne(xs) {
+  let total = 0;
+  for (let i = 0; i <= xs.length; i++) total += xs[i];
+  return total / xs.length;
+}
+const secret = "sk-test-0000"; // ne devrait pas être commité
+module.exports = { moyenne, secret };
+EOF
+git add calc.js && git commit -m "ajoute moyenne" && git push -u origin essai/bug-1
+gh pr create --fill
+```
+Attendu, en suivant `docker compose logs -f app` :
+- [ ] En 1 à 3 minutes, log `revue publiée` avec `provider: claude-api` ; sur la PR, un résumé et des commentaires de ligne (au moins la borne `<=` et le secret).
+- [ ] Langue française, ton correct, pas de remarque inventée sur des lignes absentes du diff. Noter la qualité dans le journal (GAPS « prompt non évalué sur des PR réelles »).
+- [ ] Site, page **Historique** : la revue, son fournisseur, son modèle, son coût. Page **Usage** : une ligne `claude-api`.
+- [ ] Nouveau commit (corriger la borne) poussé : revue **incrémentale** qui ne répète pas les remarques corrigées.
+- [ ] Commentaire `@revuo` seul : réaction 👀 puis nouvelle revue forcée du même commit.
+- [ ] Commentaire `@revuo pourquoi la borne posait problème ?` : réponse en commentaire de PR.
+- [ ] Commentaire `@revuo` dans un fil de commentaire **de ligne** : la réponse arrive en commentaire de PR (limite connue, GAPS).
+- [ ] GitHub > l'app > Advanced > **Recent Deliveries** : livraisons en 202.
+- [ ] PR ouverte par un compte **non** autorisé (le second compte, avant l'étape 6) : log `PR ignorée` (raison auteur), aucune revue.
+
+### Mode agent
+Page **Dépôts** > `revuo-essai` > stratégie **agent**, puis `@revuo` sur la PR.
+- [ ] Revue publiée, durée et coût notés (comparer au mode simple).
+- [ ] Remarques qui montrent une lecture hors diff (fichiers liés), sans aucun appel d'outil autre que `mcp__repo__list_files`, `read_file`, `search` (passer `LOG_LEVEL=debug` le temps de ce test si les journaux ne suffisent pas). Coche le point GAPS « `tools: []` à confirmer ».
+- [ ] Remettre la stratégie **simple**.
+
+### Abonnement Claude
+`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` sur le PC) dans `.env`, `PROVIDER_ORDER=claude-subscription,claude-api`, `docker compose up -d`, puis `@revuo`.
+- [ ] Log `revue publiée` avec `provider: claude-subscription` ; coût affiché comme estimation.
+- [ ] Modèle par défaut `claude-sonnet-5-5` accepté (sinon fixer `CLAUDE_MODEL` et le noter). Coche le point GAPS « forme exacte du message `result` du Agent SDK ».
+- Avant d'aller plus loin, relire les conditions d'Anthropic sur l'usage automatisé d'un jeton d'abonnement (point ouvert GAPS).
+
+## 4. Chaque fournisseur, un par un
+Méthode : saisir la clé sur la page **Fournisseurs** (ou dans `.env` pour les modèles et URL), mettre dans **Dépôts** > `revuo-essai` > « Ordre des fournisseurs » le **seul** identifiant testé, puis commenter `@revuo` sur la PR. Le log `revue publiée` et l'historique doivent montrer ce fournisseur.
+
+| Fournisseur | Identifiant | Ce qu'il faut | À vérifier en plus |
+|---|---|---|---|
+| Claude API | `claude-api` | `ANTHROPIC_API_KEY` | fait à l'étape 3 |
+| Abonnement Claude | `claude-subscription` | `CLAUDE_CODE_OAUTH_TOKEN` | fait à l'étape 3 |
+| Mistral | `mistral` | `MISTRAL_API_KEY`, `MISTRAL_MODEL` facultatif | nom `mistral-large-latest` encore valide ; coût calculé seulement si tarifs fixés |
+| Gemini | `gemini` | `GEMINI_API_KEY` (offre gratuite) | nom `gemini-2.5-flash` encore valide ; réponse non vide malgré le raisonnement ; refaire avec `GEMINI_MODEL` d'un modèle « pro » pour voir le cas `MAX_TOKENS` |
+| OpenAI | `openai` | `OPENAI_API_KEY`, `OPENAI_MODEL` | `max_completion_tokens` accepté par le modèle choisi |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | coût repris de `usage.cost` sans tarif fixé (page Usage) |
+| Ollama (facultatif) | `ollama` | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, tunnel | suivre [TUNNELS.md](TUNNELS.md) ; `num_ctx` ≥ 32 000 ; coût 0 |
+| vLLM ou compatible (facultatif) | `openai-compatible` | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL` | `max_tokens` accepté |
+
+Pour chaque ligne :
+- [ ] revue publiée par ce fournisseur, JSON accepté (pas de repli en commentaire unique) ;
+- [ ] qualité notée de 1 à 5 dans le journal (GAPS « qualité hors Claude non évaluée ») ;
+- [ ] la clé saisie sur le site n'est jamais réaffichée ; `docker compose logs app | grep -iE 'sk-|AIza|Bearer'` ne renvoie rien.
+
+Fin de l'étape : vider l'ordre du dépôt (retour à `PROVIDER_ORDER`).
+
+## 5. Ordre de repli
+1. **Repli simple** : sur le site, enregistrer pour Mistral une clé volontairement fausse (`invalide`), puis ordre du dépôt `mistral,gemini`. `@revuo`.
+   - [ ] Log d'échec de `mistral` puis `revue publiée` avec `provider: gemini`. Historique : Gemini.
+   - [ ] Aucun détail d'erreur (clé, corps de réponse) dans le commentaire GitHub ni dans les logs.
+2. **Tout en échec** : ordre `mistral` seul (clé fausse). `@revuo`.
+   - [ ] Commentaire « n'a pas pu répondre » dans la PR, détail seulement dans les logs, revue en échec dans l'historique.
+3. **Ordre global** : ordre du dépôt vidé, `PROVIDER_ORDER=gemini,claude-api` dans `.env`, `docker compose up -d`, nouveau commit.
+   - [ ] Revue par Gemini ; en retirant la clé Gemini du site et de `.env`, la suivante passe à `claude-api`.
+4. **Identifiant mal orthographié** : `PROVIDER_ORDER=gemni`, `docker compose up -d`.
+   - [ ] Le conteneur refuse de démarrer avec la liste des identifiants possibles (`docker compose logs app`). Remettre la bonne valeur.
+5. Remettre la vraie clé Mistral (ou la supprimer).
+
+## 6. Comptes, propriété et partages
+Dans `.env` : `SIGNUP_MODE=approval`, puis `docker compose up -d`. Appelons B le second compte GitHub.
+
+1. **Inscription** : B ouvre `/login`.
+   - [ ] B voit « Compte en attente ». Vous le validez dans **Comptes** ; B s'inscrit au TOTP.
+   - [ ] Avec `SIGNUP_MODE=closed`, un troisième compte inconnu est refusé (« n'est pas autorisé »).
+2. **Installation par B** : B crée `B/revuo-essai-b` et installe l'app (`https://github.com/apps/<slug>`).
+   - [ ] Le dépôt apparaît chez B dans **Dépôts**, pas chez vous en tant que membre ; vous (administrateur) le voyez dans **Comptes** avec B comme propriétaire.
+3. **Sans identifiant** : B ouvre une PR sur son dépôt.
+   - [ ] Revue en échec « aucun identifiant d'IA utilisable pour ce compte » : les clés de l'instance (`.env`) ne servent pas à B.
+4. **Identifiants propres** : B saisit sa clé (ou son jeton `claude setup-token`) dans **Fournisseurs**, puis `@revuo`.
+   - [ ] Revue publiée avec la clé de B ; B ne voit pas vos fournisseurs `.env`, ni Ollama ni API compatible.
+   - [ ] B ne voit que son dépôt, son historique, ses coûts ; vous voyez tout.
+5. **Auteurs** : B ajoute un login dans les auteurs de son dépôt ; une PR de ce login est relue, celle d'un autre login ignorée.
+6. **Partage** : B retire sa clé. Vous, dans **Partages**, partagez vos identifiants avec B, limite 2 appels par mois.
+   - [ ] La revue de B passe avec votre identifiant ; page **Partages** : « Consommé ce mois » augmente d'un appel.
+   - [ ] Au 3e appel du mois : échec « limites du mois atteintes » ; aucun appel au fournisseur (vérifier la page Usage).
+   - [ ] Limite personnelle de B (dans **Partages**, pour lui-même) respectée de la même façon.
+   - [ ] B retire le partage reçu, puis vous le recréez et le retirez de votre côté : plus d'accès.
+7. **Suspension** : vous suspendez B dans **Comptes**.
+   - [ ] B perd aussitôt sa session et ne peut plus se connecter, ses PR ne sont plus relues ; réactivation possible.
+
+## 7. Point ouvert : double publication
+Contexte ([GAPS.md](GAPS.md), dernier point) : si GitHub accepte la publication mais répond après le délai de 30 s (`GITHUB_TIMEOUT_MS`, `src/github/app.ts`), la revue est marquée en échec ; une redistribution de la livraison publie alors une seconde revue sur le même commit.
+
+Ce qu'on peut vérifier sur l'essai :
+1. **Redistribution d'une livraison réussie** : Recent Deliveries > une livraison `pull_request` en 202 > **Redeliver**.
+   - [ ] Log `livraison déjà traitée`, aucune nouvelle revue.
+2. **Doublons hors revues forcées** : après tout l'essai, pour chaque PR de test, chercher deux revues du bot sur un même commit sans mention entre les deux :
+   ```bash
+   gh api repos/vous/revuo-essai/pulls/1/reviews \
+     --jq '[.[] | select(.user.type=="Bot") | .commit_id] | group_by(.) | map(select(length>1) | {commit: .[0], n: length})'
+   ```
+   Un commit en double n'est normal que si un `@revuo` a été posté sur ce commit.
+3. Chercher dans les logs une publication en échec sur délai : `docker compose logs app | grep -iE 'timeout|abort'`.
+
+Décision à prendre selon le résultat :
+- aucun doublon ni délai observé : on garde la limite dans GAPS.md et dans les notes de version, la fusion vers `main` n'attend pas ;
+- un doublon ou un délai observé : lot `fix/` (avant de republier, vérifier qu'une revue du bot existe déjà pour ce commit) avant la fusion vers `main`.
+
+## 8. Exploitation
+- [ ] `./backup.sh` crée un fichier dans `backups/` ; deux lancements en parallèle : le second s'arrête avec « Une autre sauvegarde est en cours » (verrou `flock`).
+- [ ] Restauration jouée une fois (procédure « Restaurer » d'[INSTALLATION.md](INSTALLATION.md)) sur une copie : l'historique et les clés reviennent, la connexion fonctionne.
+- [ ] Cron quotidien posé (`crontab -e`).
+- [ ] `docker compose restart app` : le service revient, les sessions du site restent valides, la limitation de débit repart de zéro (limite connue).
+- [ ] Mise à jour : `git pull && docker compose up -d --build` sans perte de données.
+
+## 9. Après l'essai
+1. Reporter le journal ci-dessous dans une PR `docs/` vers `dev` : cases cochées dans [STATUS.md](STATUS.md) et [FEATURES.md](FEATURES.md) (« Partiel » → fait, avec la preuve « essai VPS du AAAA-MM-JJ, commit … »), points résolus retirés de [GAPS.md](GAPS.md), écarts en `fix/`.
+2. Noms de modèles par défaut corrigés si l'un a été refusé.
+3. `package.json` : passer `version` à `0.3.0` dans la même PR.
+4. Quand `dev` contient tout cela, CI verte : PR `dev` → `main` (description préparée), fusionnée par Timothe en merge commit, puis tag :
+   ```bash
+   git switch main && git pull
+   git tag -a v0.3.0 -m "Jalons 3 et 4 : fournisseurs multiples, comptes et partages"
+   git push origin v0.3.0
+   ```
+
+## Journal de l'essai
+Commit essayé : `………` · Date : `………` · VPS : `………`
+
+| Étape | Résultat (✅ / ❌ / non fait) | Notes (durée, coût, qualité 1 à 5, message d'erreur) |
+|---|---|---|
+| 1. Installation, HTTPS | | |
+| 2. App GitHub, OAuth, TOTP, passkey, reset-mfa | | |
+| 3. Revue simple, incrémentale, mentions | | |
+| 3. Mode agent | | |
+| 3. Abonnement Claude | | |
+| 4. Mistral | | |
+| 4. Gemini | | |
+| 4. OpenAI | | |
+| 4. OpenRouter | | |
+| 4. Ollama / compatible | | |
+| 5. Repli | | |
+| 6. Comptes, propriété, partages, limites | | |
+| 7. Double publication | | |
+| 8. Sauvegarde, restauration, mise à jour | | |

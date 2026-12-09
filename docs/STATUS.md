@@ -146,6 +146,9 @@ Suites de la revue CodeRabbit de la PR #33 (jalon 4 → dev, 13 remarques, toute
 
 Doc du jalon : `docs/INSTALLATION.md` « Plusieurs comptes » (inscription, installation de l'app, identifiants, auteurs, partages, mise à jour d'une installation antérieure), dépannage et sécurité ; `docs/ARCHITECTURE.md` « Comptes ».
 
+## Essai réel
+Plan pas à pas pour essayer `dev` sur un VPS contre un vrai GitHub et de vrais modèles, avec journal à remplir : [ESSAI-VPS.md](ESSAI-VPS.md). **Absent** : essai pas encore fait (2026-12-08).
+
 ## Commandes vérifiées (Node 24.20, npm 11.19)
 `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 170 tests verts), `npm run build` : tous sans erreur le 2026-12-08, après intégration de `dev` (suites de #18 et #20) dans le jalon 3.
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
