@@ -234,7 +234,7 @@ Chaque compte ne voit que ses dépôts, son historique et ses coûts ; les admin
 1. Dans un dépôt où l'app est installée, ouvrez une PR de test avec une modification de code.
 2. Dans les 1 à 3 minutes, l'app publie une revue (résumé, commentaires de ligne). Suivez avec `docker compose logs -f app` : « revue publiée ».
 3. Poussez un nouveau commit : revue incrémentale.
-4. Commentez `@revuo` (relance une revue) ou `@revuo explique ce changement` (réponse).
+4. Commentez `@revuo` ou `@revuo review` (relance une revue, même sur un commit déjà relu) ou `@revuo explique ce changement` (réponse). Remplacez `revuo` par le nom (slug) de votre app GitHub. Une revue se relance aussi depuis le site : page de la revue dans l'historique, bouton « Relancer la revue ».
 5. Sur GitHub : Settings > Developer settings > GitHub Apps > votre app > Advanced > Recent Deliveries : les livraisons doivent être en 202.
 
 ## Exploitation
