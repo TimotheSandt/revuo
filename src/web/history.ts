@@ -19,7 +19,7 @@ const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace(
 function reviewTable(rows: ReviewRow[]): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   return (
-    `<table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
+    `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
     rows
       .map(
         (r) =>
@@ -29,12 +29,30 @@ function reviewTable(rows: ReviewRow[]): string {
           `<td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
-    `</tbody></table>`
+    `</tbody></table></div>`
+  );
+}
+
+/** Liste compacte des revues (tableau de bord). */
+function reviewList(rows: ReviewRow[]): string {
+  if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
+  const st: Record<string, string> = { done: '<span class="badge ok">Publiée</span>', failed: '<span class="badge bad">Échec</span>', running: '<span class="badge warn">En cours</span>' };
+  return (
+    `<ul class="reviews">` +
+    rows
+      .map(
+        (r) =>
+          `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
+          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${cost(r)}</div></div>` +
+          `${st[r.status] ?? `<span class="badge">${esc(r.status)}</span>`}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
+      )
+      .join("") +
+    `</ul>`
   );
 }
 
 function usageTable(title: string, rows: UsageRow[]): string {
-  if (!rows.length) return `<h2>${esc(title)}</h2><p class="muted">Aucune donnée sur la période.</p>`;
+  if (!rows.length) return `<section class="card"><h2 class="cap">${esc(title)}</h2><p class="muted">Aucune donnée sur la période.</p></section>`;
   const tot = rows.reduce(
     (a, r) => ({ calls: a.calls + r.calls, failed: a.failed + r.failed, inp: a.inp + r.inputTokens, out: a.out + r.outputTokens, cost: a.cost + r.cost, unk: a.unk + r.unknownCost }),
     { calls: 0, failed: 0, inp: 0, out: 0, cost: 0, unk: 0 },
@@ -44,11 +62,11 @@ function usageTable(title: string, rows: UsageRow[]): string {
     return `<tr>${td(k)}${td(n(r.calls), true)}${td(n(r.failed), true)}${td(n(r.inp), true)}${td(n(r.out), true)}${td(usd(r.cost), true)}${td(r.unk ? n(r.unk) : "", true)}</tr>`;
   };
   return (
-    `<h2>${esc(title)}</h2><table><thead><tr><th></th><th class="num" title="Revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle">Tentatives</th><th class="num">Échecs</th><th class="num">Jetons entrée</th>` +
+    `<section class="card table-card"><h2 class="cap">${esc(title)}</h2><table><thead><tr><th></th><th class="num" title="Revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle">Tentatives</th><th class="num">Échecs</th><th class="num">Jetons entrée</th>` +
     `<th class="num">Jetons sortie</th><th class="num">Coût connu</th><th class="num">Sans coût</th></tr></thead><tbody>` +
     rows.map((r) => line(esc(r.key), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost })).join("") +
     (rows.length > 1 ? line("Total", tot, true) : "") +
-    `</tbody></table>`
+    `</tbody></table></section>`
   );
 }
 
@@ -64,12 +82,24 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const month = store.usage("provider", sqlDate(now() - 30 * 86_400_000), ctx.scopeOf(req));
     const sum = (rows: UsageRow[], k: "calls" | "failed" | "cost") => rows.reduce((a, r) => a + r[k], 0);
     const recent = store.list({ limit: 10, offset: 0, scope: ctx.scopeOf(req) }).rows;
+    const calls = sum(week, "calls");
+    const failed = sum(week, "failed");
+    const byProvider = week.length
+      ? `<ul class="reviews">${week
+          .map(
+            (r) =>
+              `<li><span class="what">${esc(r.key)}</span><span class="meta">${n(r.calls)} tentative(s)</span>` +
+              (r.failed ? `<span class="badge bad">${n(r.failed)} échec(s)</span>` : `<span class="badge ok">sans échec</span>`) +
+              `</li>`,
+          )
+          .join("")}</ul>`
+      : `<p class="muted">Aucun appel cette semaine.</p>`;
     const body =
-      `<p>Connecté en tant que <strong>${esc(s.login)}</strong>.</p>` +
-      `<div class="card"><p>7 derniers jours : <strong>${n(sum(week, "calls"))}</strong> tentative(s) de revue ou de réponse, ` +
-      `<strong>${n(sum(week, "failed"))}</strong> échec(s).<br>30 derniers jours : coût connu <strong>${usd(sum(month, "cost"))}</strong> ` +
-      `(<a href="/app/usage">détail</a>).</p></div>` +
-      `<h2>Dernières revues</h2>${reviewTable(recent)}<p><a href="/app/reviews">Tout l'historique</a></p>`;
+      `<div class="card"><p class="summary">Ces 7 derniers jours : <strong>${n(calls)}</strong> tentative(s) de revue ou de réponse, ` +
+      `<span class="hl${failed ? " bad" : ""}">${n(failed)} échec(s)</span>. Sur 30 jours, le coût connu est de <span class="hl info">${usd(sum(month, "cost"))}</span>.</p>` +
+      `<p class="hint">Connecté en tant que <strong>${esc(s.login)}</strong> · <a href="/app/usage">détail des coûts</a></p></div>` +
+      `<div class="cols"><section class="card wide"><div class="card-head"><h2 class="cap">Dernières revues</h2><a href="/app/reviews">Tout l'historique</a></div>${reviewList(recent)}</section>` +
+      `<div class="narrow"><section class="card"><h2 class="cap">Par fournisseur, 7 jours</h2>${byProvider}</section></div></div>`;
     return render(reply, "Tableau de bord", body, req);
   });
 
@@ -108,21 +138,21 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const body =
       `<p><a href="/app/reviews">← Historique</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">${esc(r.repo)} #${r.prNumber} sur GitHub</a></p>` +
       (rerun ? `<p>${rerun}${slug ? ` <span class="hint">ou, sur GitHub, commentez <code>@${esc(slug)} review</code> dans la PR</span>` : ""}</p>` : "") +
-      `<table><tr><th>Type</th><td>${r.kind === "question" ? "réponse à une mention" : "revue"} (${esc(r.trigger)})</td></tr>` +
+      `<div class="card table-card"><table><tr><th>Type</th><td>${r.kind === "question" ? "réponse à une mention" : "revue"} (${esc(r.trigger)})</td></tr>` +
       `<tr><th>Statut</th><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td></tr>` +
       `<tr><th>Commit</th><td><code>${esc(r.headSha.slice(0, 12))}</code></td></tr>` +
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
       `<tr><th>Fournisseur</th><td>${esc(r.provider ?? "—")} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
-      `<tr><th>Coût</th><td>${cost(r)}</td></tr></table>` +
+      `<tr><th>Coût</th><td>${cost(r)}</td></tr></table></div>` +
       (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length
-        ? `<h2>Remarques (${findings.length})</h2><table><thead><tr><th>Gravité</th><th>Emplacement</th><th>Titre</th><th>Placée</th></tr></thead><tbody>` +
+        ? `<h2>Remarques (${findings.length})</h2><div class="card table-card"><table><thead><tr><th>Gravité</th><th>Emplacement</th><th>Titre</th><th>Placée</th></tr></thead><tbody>` +
           findings
             .map((f) => `<tr><td>${esc(f.severity)}</td><td><code>${esc(f.path)}:${f.line}</code></td><td>${esc(f.title)}</td><td>${f.placed ? "sur la ligne" : "dans le résumé"}</td></tr>`)
             .join("") +
-          `</tbody></table>`
+          `</tbody></table></div>`
         : "");
     return render(reply, `Revue #${r.id}`, body, req);
   });

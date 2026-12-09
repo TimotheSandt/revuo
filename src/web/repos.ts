@@ -189,7 +189,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const gs = defaultsFor(me.id);
     const mine = authors.saved(me.id);
     const modeCard =
-      `<div class="card"><div class="switch-row"><div><h2>Tous les dépôts</h2>` +
+      `<div class="card${myAll ? " banner" : ""}"><div class="switch-row"><div><h2>Tous les dépôts</h2>` +
       `<p class="hint">${
         myAll
           ? "Activé : chaque dépôt où l'app GitHub est installée est relu, y compris les nouveaux. Désactivez un dépôt avec son interrupteur."
