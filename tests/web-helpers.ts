@@ -47,7 +47,7 @@ export const csrfOf = (html: string) => /name="_csrf" value="([^"]+)"/.exec(html
 export function makeApp(
   over: Record<string, string> = {},
   clock = { t: Date.parse("2026-12-02T10:00:00Z") },
-  extra: { listRepos?: () => Promise<{ fullName: string; private: boolean }[]> } = {},
+  extra: { listRepos?: () => Promise<{ fullName: string; private: boolean }[]>; rerunReview?: (repo: string, pr: number, by: string) => "queued" | "disabled" | "no-installation" } = {},
 ) {
   const db = openDb(":memory:");
   const secrets = new SecretStore(db, masterKey);

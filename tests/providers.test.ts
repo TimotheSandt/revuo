@@ -54,6 +54,25 @@ describe("ClaudeSubscriptionProvider", () => {
     delete process.env.MASTER_KEY;
   });
 
+  it("retient le modèle demandé et compte les jetons du cache (appel annexe à Haiku)", async () => {
+    const queryFn: QueryFn = () =>
+      (async function* () {
+        yield {
+          type: "result",
+          subtype: "success",
+          result: "ok",
+          total_cost_usd: 0.56,
+          usage: { input_tokens: 2, output_tokens: 900, cache_creation_input_tokens: 80_000, cache_read_input_tokens: 10_000 },
+          modelUsage: {
+            "claude-haiku-5-5": { inputTokens: 300, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+            "claude-sonnet-5-5": { inputTokens: 2, outputTokens: 900, cacheReadInputTokens: 10_000, cacheCreationInputTokens: 80_000 },
+          },
+        };
+      })();
+    const r = await new ClaudeSubscriptionProvider({ oauthToken: "t", model: "claude-sonnet-5-5", workDir: dir, queryFn }).complete(req);
+    expect(r).toEqual({ text: "ok", model: "claude-sonnet-5-5", usage: { inputTokens: 90_302, outputTokens: 920, costUsd: 0.56 } });
+  });
+
   it("lève une erreur si le SDK renvoie un échec ou rien", async () => {
     const mk = (msgs: unknown[]) => new ClaudeSubscriptionProvider({ oauthToken: "t", model: "m", workDir: dir, queryFn: () => (async function* () { for (const m of msgs) yield m; })() });
     await expect(mk([{ type: "result", subtype: "error_max_turns", is_error: true }]).complete(req)).rejects.toThrow(/échec/);

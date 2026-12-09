@@ -1,6 +1,6 @@
 # État prouvé
 
-Dernière mise à jour : 2026-12-02.
+Dernière mise à jour : 2026-12-09.
 
 ## Réalisé
 - Méthode de travail (PR #1 fusionnée) : CLAUDE.md, docs/, CI, `.coderabbit.yaml`.
@@ -25,7 +25,7 @@ Dernière mise à jour : 2026-12-02.
 |---|---|
 | PRV-01 | `src/providers/types.ts` `Provider`, `src/providers/fallback.ts` `completeWithFallback`, `src/providers/index.ts` `buildProviders` (ordre `PROVIDER_ORDER`) ; `tests/providers.test.ts` (repli, tous en échec, liste vide, ordre) |
 | PRV-02 | `src/providers/anthropic-api.ts` ; test : en-têtes, corps, coût calculé, coût null sans tarifs, erreur HTTP typée |
-| PRV-03 | `src/providers/claude-subscription.ts` (Agent SDK, `tools: []`, `maxTurns: 1`, env minimal) ; test avec faux `query` : jeton transmis, aucun secret du serveur dans l'env, échecs gérés |
+| PRV-03 | `src/providers/claude-subscription.ts` (Agent SDK, `tools: []`, `maxTurns: 1`, env minimal) ; test avec faux `query` : jeton transmis, aucun secret du serveur dans l'env, échecs gérés. Modèle et jetons (2026-12-09) : `src/providers/sdk-usage.ts` `sdkModelAndUsage` retient le modèle demandé parmi `modelUsage` (Claude Code y ajoute ses appels annexes à Haiku, qui s'affichaient à la place de Sonnet) et compte les jetons lus et écrits en cache (sans eux, « 2 jetons en entrée ») ; même calcul en mode agent (`src/review/agent.ts`). Le coût de l'abonnement est l'équivalent API du SDK, affiché « ≈ … (équiv. API) » dans l'historique (`src/web/history.ts`). Tests `tests/providers.test.ts` « retient le modèle demandé… », `tests/review-units.test.ts` `sdkModelAndUsage` |
 
 ### Lot « pipeline de revue » (branche `feat/pipeline-revue`)
 Preuves avec faux GitHub et faux fournisseur (aucun appel réel).
@@ -33,10 +33,10 @@ Preuves avec faux GitHub et faux fournisseur (aucun appel réel).
 |---|---|
 | REV-01 | `src/review/service.ts` `onPullRequest` (auteur autorisé, brouillon, bot, branche cible) ; `tests/review-service.test.ts` cas paramétrés |
 | REV-02 | `src/review/context.ts` `gatherContext` (diff, fichiers complets bornés, CLAUDE.md/AGENTS.md/CONTRIBUTING.md/README.md lus sur la branche de base, arborescence) ; test « relit une PR… » vérifie la présence des consignes et du diff numéroté |
-| REV-03 | `src/review/schema.ts` `parseReviewOutput` (JSON brut, bloc de code, texte autour, défauts, rejets) ; `tests/review-units.test.ts` |
+| REV-03 | `src/review/schema.ts` `parseReviewOutput` (JSON brut, bloc de code, texte autour, défauts, rejets). Tolérance (2026-12-09) : `suggestion` `null` ou vide = absente, gravité et verdict sans casse avec synonymes (défaut `minor`/`comment`), `findings: null` = vide, titre ou corps manquant complété par l'autre, remarque inexploitable (sans chemin ni ligne) écartée seule et journalisée (`dropped`) au lieu de faire échouer la revue ; le prompt demande d'omettre `suggestion` plutôt que `null`. `tests/review-units.test.ts` « tolère null… » |
 | REV-04 | `src/review/publish.ts` `planPublication` (lignes validées contre le diff, suggestions sur lignes ajoutées, plafond 30, doublons) et `service.ts` `publish` (repli 422 en commentaire unique) ; tests correspondants |
 | REV-05 | `service.ts` `reviewPull` + `store.lastReviewedSha`/`previousFindings` ; test : `compareDiff(sha-1, sha-2)` appelé et constats précédents rappelés dans le prompt ; même commit jamais relu deux fois, livraisons rejouées ignorées |
-| REV-06 | `service.ts` `onComment` : `@slug` seul = revue forcée, texte = réponse ; ignore non-autorisés, bots, e-mails, issues sans PR ; échec signalé dans la PR ; réaction 👀 |
+| REV-06 | `service.ts` `onComment` : `@slug` seul ou suivi de `review`, `full review`, `relis`, `revue`, `relance`… (`REVIEW_WORDS`) = revue forcée, autre texte = réponse ; ignore non-autorisés, bots, e-mails, issues sans PR ; échec signalé dans la PR ; réaction 👀 |
 | (support) | `src/review/queue.ts` (une PR à la fois, 2 revues en parallèle max), `src/review/store.ts` + migration 2 (reviews, findings, deliveries : base de WEB-07/08) |
 
 ### Lot « déploiement et docs » (branche `feat/deploiement-docs`)
@@ -67,7 +67,7 @@ Suites de la revue CodeRabbit de la PR #11 (11 remarques, toutes corrigées) : c
 ### Lot « historique et coûts » (branche `feat/web-historique`)
 | ID | Preuve |
 |---|---|
-| WEB-07 | `src/review/store.ts` `ReviewStore.list`/`get`/`repos`, `src/web/history.ts` `registerHistoryPages` (`/app` tableau de bord, `/app/reviews` filtré par dépôt et statut, paginé par 50, `/app/reviews/:id` avec remarques triées par gravité). `tests/web-history.test.ts` : liste, filtres, pagination, détail, contenu échappé, 404. |
+| WEB-07 | `src/review/store.ts` `ReviewStore.list`/`get`/`repos`, `src/web/history.ts` `registerHistoryPages` (`/app` tableau de bord, `/app/reviews` filtré par dépôt et statut, paginé par 50, `/app/reviews/:id` avec remarques triées par gravité). `tests/web-history.test.ts` : liste, filtres, pagination, détail, contenu échappé, 404. Relance (2026-12-09) : bouton « Relancer la revue » sur `/app/reviews/:id` (mis en avant si la revue a échoué, avec rappel de la commande `@slug review`), route `POST /app/reviews/:id/rerun` (CSRF, revue visible par le compte), `ReviewService.rerun` (installation trouvée par `OwnershipStore.byAccount`, même file que les webhooks, revue forcée, déclencheur `site`). Tests `tests/web-history.test.ts` « relance une revue… », `tests/review-service.test.ts` « relance depuis le site ». |
 | WEB-08 | `ReviewStore.usage` (par fournisseur, dépôt, mois ; coût connu et appels sans coût), page `/app/usage` (7, 30, 90 jours, tout). Les réponses aux mentions sont désormais tracées (migration 5, colonne `kind`) sans compter comme revue pour l'incrémental. Tests : agrégats, période, mention tracée et `lastReviewedSha` inchangé. |
 
 Suites de la revue CodeRabbit de la PR #12 (11 remarques, toutes corrigées) : jetons et coût enregistrés dès la réponse du modèle (`ReviewStore.recordUsage`), même si la publication GitHub échoue ; journaux sans chaîne de requête (`logRequest`, code et état OAuth exclus) ; budget distinct pour les retours OAuth ; GitHub injoignable → page 502 avec « Recommencer » ; `sessionTtlSeconds` (Max-Age entier) ; régénération des codes de secours et remplacement TOTP vérifient la session dans la transaction d'écriture ; `period` limité aux clés propres ; contraste des boutons en thème sombre ; branches séparées par des espaces (virgule permise dans un nom) ; saisie conservée après une erreur de validation ; test de rotation de session à la première inscription.

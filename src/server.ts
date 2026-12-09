@@ -27,6 +27,7 @@ export interface ServerDeps {
   db?: DatabaseSync;
   now?: () => number;
   listRepos?: WebDeps["listRepos"];
+  rerunReview?: WebDeps["rerunReview"];
 }
 
 /** Requête journalisée sans sa chaîne de requête : le code et l'état OAuth du callback n'entrent jamais dans les logs. */
@@ -55,7 +56,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerSetupRoutes(app, { env: deps.env, secrets: deps.secrets, fetch: deps.fetch });
 
   if (deps.db) {
-    const web = registerWeb(app, { env: deps.env, secrets: deps.secrets, db: deps.db, fetch: deps.fetch, now: deps.now, listRepos: deps.listRepos });
+    const web = registerWeb(app, { env: deps.env, secrets: deps.secrets, db: deps.db, fetch: deps.fetch, now: deps.now, listRepos: deps.listRepos, rerunReview: deps.rerunReview });
     registerMfa(app, web);
     registerRepoPages(app, web);
     registerProviderPages(app, web);

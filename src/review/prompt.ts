@@ -25,6 +25,8 @@ export function systemPrompt(o: PromptOptions): string {
     '{"summary": "résumé en 3 à 8 lignes", "verdict": "approve" | "comment" | "request_changes",',
     ' "findings": [{"path": "chemin/fichier.ts", "line": 42, "severity": "critical" | "major" | "minor" | "nit",',
     '   "title": "titre court", "body": "explication et correctif suggéré", "suggestion": "ligne de remplacement (optionnel, remplace exactement la ligne commentée)"}]}',
+    "`suggestion` est facultatif : s'il n'y a pas de ligne de remplacement exacte, omets la clé (jamais `null` ni chaîne vide).",
+    "`path`, `line`, `severity`, `title` et `body` sont obligatoires dans chaque remarque ; `line` est un entier.",
     '`request_changes` seulement pour un défaut critique ou majeur avéré.',
   ]
     .filter((l) => l !== "")
