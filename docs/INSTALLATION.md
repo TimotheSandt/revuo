@@ -123,7 +123,7 @@ Au premier appel, Caddy obtient le certificat HTTPS (quelques secondes). Si le c
 Si `docker compose up` échoue avec `failed to bind host port 0.0.0.0:80/tcp: address already in use`, un autre programme occupe déjà les ports 80 et 443 : `sudo ss -ltnp | grep -E ':(80|443) '`. Si c'est un serveur web qui publie d'autres sites (nginx, Apache), suivez la variante ci-dessous. Si c'est un nginx ou un Apache installé d'office et inutilisé : `sudo systemctl disable --now nginx apache2`, puis relancez.
 
 ### Variante : derrière un nginx existant
-Le serveur publie déjà d'autres sites avec nginx (ou Apache, Traefik) : Revuo tourne sans Caddy, n'écoute que sur `127.0.0.1:3000`, et nginx le publie en HTTPS avec un certificat obtenu par certbot.
+Le serveur publie déjà d'autres sites avec nginx (ou Apache, Traefik) : Revuo tourne sans Caddy, n'écoute que sur `127.0.0.1:3000`, et nginx le publie en HTTPS avec un certificat obtenu par certbot, ou avec un certificat d'origine Cloudflare (voir plus bas).
 ```bash
 docker compose down --remove-orphans        # si la variante Caddy a déjà été lancée (rien n'est perdu : même volume)
 docker compose -f docker-compose.nginx.yml up -d --build
@@ -143,6 +143,29 @@ curl https://revuo.example.com/healthz
 - L'adresse du visiteur passe par `X-Forwarded-For` ; l'app fait confiance aux proxys locaux et privés (`TRUST_PROXY`, défaut `loopback,uniquelocal`), ce qui couvre nginx sur l'hôte. Le site décide HTTPS et cookies `Secure` d'après `PUBLIC_URL`, pas d'après `X-Forwarded-Proto`.
 - Derrière Cloudflare en mode proxy, rétablissez dans nginx l'adresse du visiteur (`real_ip_header CF-Connecting-IP` et `set_real_ip_from` pour chaque plage de Cloudflare, voir la fin de `nginx/revuo.conf`) et réglez SSL en Full (strict).
 - Dans toute la suite, remplacez `docker compose …` par `docker compose -f docker-compose.nginx.yml …` (logs, mise à jour, `exec`). `./backup.sh` fonctionne tel quel s'il est lancé avec `COMPOSE_FILE=docker-compose.nginx.yml ./backup.sh`.
+
+#### Avec Cloudflare et un certificat d'origine (sans certbot)
+Si le domaine passe par Cloudflare en nuage orange, nginx peut présenter un **certificat d'origine Cloudflare** au lieu d'un certificat Let's Encrypt : certbot devient inutile. `nginx/revuo-cloudflare.conf` contient le bloc 80 (redirection vers HTTPS), le bloc 443 avec ce certificat, les en-têtes de sécurité, `client_max_body_size` et l'adresse réelle du visiteur.
+1. Cloudflare, **SSL/TLS > Origin Server > Create Certificate** : clé RSA ou ECC, noms `revuo.example.com` (et `*.revuo.example.com` si besoin), durée au choix. Copiez le certificat et la clé sur le serveur :
+   ```bash
+   sudo mkdir -p /etc/ssl/cloudflare
+   sudo nano /etc/ssl/cloudflare/revuo.example.com.pem   # « Origin Certificate »
+   sudo nano /etc/ssl/cloudflare/revuo.example.com.key   # « Private Key » (affichée une seule fois)
+   sudo chmod 600 /etc/ssl/cloudflare/revuo.example.com.key
+   ```
+2. **SSL/TLS > Overview : Full (strict)**. Le certificat d'origine n'est reconnu que par Cloudflare : laissez le nuage orange actif, sinon les navigateurs refusent le site.
+3. Publication :
+   ```bash
+   sudo cp nginx/revuo-cloudflare.conf /etc/nginx/sites-available/revuo
+   sudo nano /etc/nginx/sites-available/revuo   # remplacez revuo.example.com (server_name et chemins des fichiers)
+   sudo ln -s /etc/nginx/sites-available/revuo /etc/nginx/sites-enabled/revuo
+   sudo nginx -t && sudo systemctl reload nginx
+   curl https://revuo.example.com/healthz       # {"status":"ok"}
+   ```
+- **Adresse réelle du visiteur.** Cloudflare la transmet dans `CF-Connecting-IP`. L'exemple la fait reprendre par nginx (`real_ip_header CF-Connecting-IP` et un `set_real_ip_from` par plage de Cloudflare, liste sur https://www.cloudflare.com/ips/ à recopier quand elle change), puis la passe à l'app dans `X-Forwarded-For`. L'app s'en sert pour limiter les tentatives de connexion (OAuth, 2FA) par visiteur et pour ses journaux ; sans ce réglage, tous les visiteurs auraient l'adresse d'un relais Cloudflare et se partageraient la même limite.
+- L'exemple remplace `X-Forwarded-For` au lieu de l'allonger : un en-tête inventé par le client n'atteint jamais l'app.
+- nginx 1.24 (Ubuntu 24.04) accepte `listen 443 ssl http2` ; une version plus récente l'accepte aussi, avec un avertissement qui conseille `http2 on;`.
+- Option : **Authenticated Origin Pulls** (Cloudflare présente un certificat client) pour refuser tout accès direct qui contourne Cloudflare ; ou réservez les ports 80/443 aux plages de Cloudflare dans le pare-feu.
 
 ## 8. Créer l'app GitHub (un clic)
 1. Ouvrez `https://revuo.example.com/setup?token=VOTRE_SETUP_TOKEN` (pour une organisation : ajoutez `&org=NOM_ORG`).

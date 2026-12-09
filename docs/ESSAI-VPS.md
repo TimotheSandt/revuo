@@ -45,6 +45,7 @@ Pièges vus au premier essai (détails dans [INSTALLATION.md](INSTALLATION.md)) 
 - Caddy ne résout pas `acme-v02.api.letsencrypt.org` (`127.0.0.53:53: connection refused`) : clé `dns` dans `/etc/docker/daemon.json` (étape 4).
 - Ports 80/443 déjà pris par un nginx qui publie d'autres sites : variante `docker-compose.nginx.yml` + `nginx/revuo.conf` + certbot (étape 7, « Variante : derrière un nginx existant ») ; ajouter `-f docker-compose.nginx.yml` à toutes les commandes `docker compose` de ce plan.
 - Cloudflare en nuage orange : SSL en Full (strict), et adresse réelle du visiteur à rétablir (`TRUST_PROXY` avec Caddy, `real_ip_header` avec nginx).
+- Avec nginx et Cloudflare, `nginx/revuo-cloudflare.conf` utilise un certificat d'origine Cloudflare placé dans `/etc/ssl/cloudflare/` (pas de certbot) et rétablit l'adresse du visiteur depuis `CF-Connecting-IP` ; à vérifier : `docker compose -f docker-compose.nginx.yml logs app | grep remoteAddress` montre l'adresse réelle du visiteur, pas une adresse Cloudflare ni 172.x.
 Attendu :
 - [ ] `docker compose ps` : `app` (healthy), `caddy` Up.
 - [ ] `curl -s https://revuo.example.com/healthz` → `{"status":"ok"}` avec un certificat valide (`curl -v` sans `-k`). Coche le point GAPS « certificat HTTPS par Caddy ».
