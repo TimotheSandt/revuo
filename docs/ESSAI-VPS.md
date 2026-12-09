@@ -10,7 +10,7 @@ Remplacez `revuo.example.com`, `vous` et `vous/revuo-essai` par vos valeurs. Cha
 |---|---|
 | Un VPS Ubuntu 24.04 et un sous-domaine | [INSTALLATION.md](INSTALLATION.md) étapes 1 à 4 |
 | Un **second compte GitHub** (le vôtre secondaire ou celui d'une personne de confiance) | Tester l'inscription, la validation, la propriété des dépôts et les partages (étape 6) |
-| Un dépôt de test vide, par exemple `vous/revuo-essai` | Ne pas mélanger l'essai et vos vrais dépôts |
+| Un dépôt de test, par exemple `vous/revuo-essai`, créé **avec un README** (case « Add a README » de GitHub) pour que `main` existe | Ne pas mélanger l'essai et vos vrais dépôts ; sans premier commit sur `main`, `gh pr create --fill` n'a pas de branche de base et la première PR ne peut pas être ouverte |
 | Les identifiants des fournisseurs à tester (tableau de l'étape 4) | Un appel réel par fournisseur ; ils se saisissent sur le site, pas dans `.env` |
 | Une application TOTP et, si possible, un appareil à passkey (Touch ID, Windows Hello, YubiKey avec PIN) | Second facteur sur appareil réel |
 

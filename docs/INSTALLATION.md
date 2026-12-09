@@ -21,7 +21,15 @@ Chez le gestionnaire de votre domaine, créez un enregistrement :
 
 Si le domaine est chez Cloudflare, le plus simple est de mettre l'enregistrement en **DNS seul** (nuage gris). Le mode proxy (nuage orange) fonctionne aussi, à deux conditions :
 - dans Cloudflare, **SSL/TLS > Overview > Full (strict)**. En mode « Flexible », Cloudflare appelle le serveur en HTTP, Caddy (ou nginx) redirige vers HTTPS, et la page boucle sans fin ;
-- dans `.env`, ajoutez les plages d'adresses de Cloudflare (https://www.cloudflare.com/ips/) à `TRUST_PROXY`, par exemple `TRUST_PROXY=loopback,uniquelocal,173.245.48.0/20,103.21.244.0/22,…`, sinon le serveur voit l'adresse de Cloudflare au lieu de celle du visiteur et la limitation des tentatives de connexion bloque tout le monde à la fois.
+- dans `.env`, ajoutez les plages d'adresses de Cloudflare (https://www.cloudflare.com/ips/) à `TRUST_PROXY`, par exemple `TRUST_PROXY=loopback,uniquelocal,173.245.48.0/20,103.21.244.0/22,…`, sinon le serveur voit l'adresse de Cloudflare au lieu de celle du visiteur et la limitation des tentatives de connexion bloque tout le monde à la fois. Avec Caddy (`deploy/Caddyfile`), il faut aussi dire à Caddy de garder l'en-tête `X-Forwarded-For` venu de Cloudflare, et seulement de Cloudflare : ajoutez en tête du `Caddyfile` un bloc d'options globales, puis `docker compose up -d caddy` (les connexions directes, sans Cloudflare, gardent leur comportement) :
+  ```
+  {
+  	servers {
+  		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+  	}
+  }
+  ```
+  Vérifiez la liste à jour sur https://www.cloudflare.com/ips/. Avec la variante nginx, `nginx/revuo-cloudflare.conf` s'en charge déjà (`CF-Connecting-IP`).
 Vérification (patientez quelques minutes) : `dig +short revuo.example.com` doit renvoyer l'IP.
 
 ## 3. Sécuriser le serveur
