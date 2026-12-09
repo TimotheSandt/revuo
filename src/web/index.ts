@@ -9,6 +9,7 @@ import { type User, UserStore } from "../accounts/users.js";
 import { OwnershipStore } from "../accounts/ownership.js";
 import { Credentials } from "../accounts/credentials.js";
 import { ProviderOrderStore } from "../accounts/orders.js";
+import { RepoModeStore } from "../accounts/repo-mode.js";
 import type { Scope } from "../review/store.js";
 import { CSS, esc, layout } from "./html.js";
 import { RateLimiter } from "./ratelimit.js";
@@ -53,6 +54,8 @@ export interface WebContext {
   credentials: Credentials;
   /** Ordre de repli par défaut des fournisseurs, par compte et pour l'instance (remplace PROVIDER_ORDER). */
   orders: ProviderOrderStore;
+  /** « Tous les dépôts » par compte et pour l'instance (REP-01). */
+  repoModes: RepoModeStore;
   /** Revues visibles : celles des dépôts du compte, tout pour un administrateur. */
   scopeOf: (req: FastifyRequest) => Scope | undefined;
   /** Le compte connecté peut-il voir et régler ce dépôt ? */
@@ -83,6 +86,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   const ownership = new OwnershipStore(deps.db);
   const credentials = new Credentials(deps.db, deps.env, deps.secrets, now);
   const orders = new ProviderOrderStore(deps.db, deps.env);
+  const repoModes = new RepoModeStore(deps.db, deps.env);
   const scopeOf = (req: FastifyRequest): Scope | undefined => {
     const u = (req as AuthedRequest).user;
     return u.role === "admin" ? undefined : { ownerId: u.id };
@@ -174,7 +178,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   const render: WebContext["render"] = (reply, title, body, req, opts = {}) => {
     const s = req ? (req as Partial<AuthedRequest>).session : undefined;
     const u = req ? (req as Partial<AuthedRequest>).user : undefined;
-    const user = s?.mfaOk ? { login: s.login, csrf: s.csrf, admin: u?.role === "admin" } : undefined;
+    const user = s?.mfaOk ? { login: s.login, csrf: s.csrf, admin: u?.role === "admin", path: req?.url.split("?")[0] } : undefined;
     return reply.code(opts.status ?? 200).type("text/html; charset=utf-8").send(layout(title, body, user, opts));
   };
 
@@ -206,7 +210,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
         : "";
     const body = !ready
       ? `<p>L'app GitHub n'est pas encore créée : ouvrez <code>/setup</code> (voir la doc d'installation).</p>`
-      : `${notice}<p>${intro}</p><p><a href="/auth/github"><button type="button">Se connecter avec GitHub</button></a></p>`;
+      : `${notice}<p>${intro}</p><p><a class="button" href="/auth/github">Se connecter avec GitHub</a></p>`;
     return render(reply, "Connexion", body);
   });
 
@@ -311,6 +315,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     ownership,
     credentials,
     orders,
+    repoModes,
     scopeOf,
     canSeeRepo,
     authLimiter,
