@@ -2,8 +2,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { isProviderId, PROVIDER_IDS } from "../providers/index.js";
 import { AuthorStore } from "../accounts/authors.js";
 import { globalSettings, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
-import { csrfField, esc } from "./html.js";
+import { badge, csrfField, esc, toggleForm } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
+import { providerName } from "./providers.js";
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -96,6 +97,43 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
 
   app.get("/app/repos", { preHandler: ctx.requireAuth }, async (req, reply) => listPage(req, reply));
 
+  /** « Tous les dépôts » du compte connecté (de l'instance pour un administrateur). */
+  const scopeOfUser = (req: FastifyRequest) => {
+    const u = (req as AuthedRequest).user;
+    return u.role === "admin" ? null : u.id;
+  };
+  /** Un dépôt sans réglage propre est-il relu ? Selon « Tous les dépôts » de son compte (REP-01). */
+  const allFor = (repo: string) => ctx.repoModes.allRepos(ownerOf(repo));
+  const BLANK: RepoOverrides = {
+    enabled: true,
+    allowedAuthors: null,
+    targetBranches: null,
+    language: null,
+    instructions: null,
+    publishMode: null,
+    reviewStrategy: null,
+    providerOrder: null,
+  };
+  const hasCustom = (o: RepoOverrides) => Object.entries(o).some(([k, v]) => k !== "enabled" && v !== null);
+
+  app.post("/app/repos/mode", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const on = (req.body as { all?: unknown }).all === "on";
+    ctx.repoModes.setAllRepos(scopeOfUser(req), on);
+    req.log.info({ login: (req as AuthedRequest).user.login, all: on }, "« Tous les dépôts » modifié");
+    return reply.redirect("/app/repos");
+  });
+
+  app.post("/app/repos/add", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const full = String((req.body as { repo?: unknown }).repo ?? "");
+    const [owner = "", name = "", ...rest] = full.split("/");
+    if (rest.length || !OWNER.test(owner) || !NAME.test(name) || !ctx.canSeeRepo(req, full)) {
+      return listPage(req, reply, `<p class="error">Dépôt inconnu.</p>`, 400);
+    }
+    store.save(full, { ...(store.get(full) ?? BLANK), enabled: true });
+    req.log.info({ repo: full, login: (req as AuthedRequest).user.login }, "dépôt ajouté");
+    return reply.redirect("/app/repos");
+  });
+
   async function listPage(req: FastifyRequest, reply: FastifyReply, notice = "", status = 200) {
     let installed: { fullName: string; private: boolean; installationId?: number }[] = [];
     let warning = "";
@@ -118,49 +156,81 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const names = new Map<string, { fullName: string; installed: boolean; private: boolean }>();
     for (const r of installed) names.set(r.fullName.toLowerCase(), { fullName: r.fullName, installed: true, private: r.private });
     for (const k of saved.keys()) if (!names.has(k)) names.set(k, { fullName: k, installed: false, private: false });
-    const rows = [...names.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
+    const me = (req as AuthedRequest).user;
+    const csrf = (req as AuthedRequest).session.csrf;
+    const myAll = ctx.repoModes.allRepos(scopeOfUser(req));
+    const sorted = [...names.entries()].sort(([a], [b]) => a.localeCompare(b));
+    // Mode manuel : seuls les dépôts ajoutés (ligne de réglages) sont listés ; les autres se choisissent dans « Ajouter ».
+    const listed = sorted.filter(([key, r]) => allFor(r.fullName) || saved.has(key));
+    const addable = sorted.filter(([key, r]) => !allFor(r.fullName) && !saved.has(key) && r.installed);
+    const rows = listed
       .map(([key, r]) => {
         const o = saved.get(key);
-        const state = o && !o.enabled ? '<span class="muted">Désactivé</span>' : '<span class="ok">Actif</span>';
-        const custom = o ? "Réglages propres" : '<span class="muted">Valeurs globales</span>';
+        const active = o ? o.enabled : allFor(r.fullName);
+        const manual = !allFor(r.fullName);
         return (
-          `<tr><td><a href="/app/repos/${esc(r.fullName)}">${esc(r.fullName)}</a>${r.private ? ' <span class="muted">(privé)</span>' : ""}` +
-          `${r.installed ? "" : ' <span class="muted">(app non installée)</span>'}</td><td>${state}</td><td>${custom}</td></tr>`
+          `<tr><td><a class="repo-name" href="/app/repos/${esc(r.fullName)}">${esc(r.fullName)}</a> ` +
+          (r.private ? badge("privé") : "") +
+          (r.installed ? "" : ` ${badge("app non installée", "warn")}`) +
+          `</td><td>${o && hasCustom(o) ? badge("Réglages propres", "ok") : '<span class="muted">Valeurs globales</span>'}</td>` +
+          `<td>${toggleForm(`/app/repos/${r.fullName}/toggle`, csrf, active, active ? `Désactiver ${r.fullName}` : `Activer ${r.fullName}`)} ` +
+          `<span class="${active ? "ok" : "muted"}">${active ? "Actif" : "Désactivé"}</span></td>` +
+          `<td class="num"><a class="button secondary small" href="/app/repos/${esc(r.fullName)}">Réglages</a>` +
+          (manual
+            ? ` <form method="post" action="/app/repos/${esc(r.fullName)}/reset" class="inline">${csrfField(csrf)}<button type="submit" class="danger small" title="Retirer de la liste (ses réglages sont effacés)">Retirer</button></form>`
+            : "") +
+          `</td></tr>`
         );
       })
       .join("");
-    const me = (req as AuthedRequest).user;
     const gs = defaultsFor(me.id);
     const mine = authors.saved(me.id);
-    const csrf = (req as AuthedRequest).session.csrf;
+    const modeCard =
+      `<div class="card"><div class="switch-row"><div><h2>Tous les dépôts</h2>` +
+      `<p class="hint">${
+        myAll
+          ? "Activé : chaque dépôt où l'app GitHub est installée est relu, y compris les nouveaux. Désactivez un dépôt avec son interrupteur."
+          : "Désactivé : seuls les dépôts ajoutés ci-dessous sont relus. Un nouveau dépôt n'est relu qu'une fois ajouté."
+      }${me.role === "admin" ? " Réglage de l'instance (vos dépôts et ceux rattachés à aucun compte)." : ""}</p></div>` +
+      toggleForm("/app/repos/mode", csrf, myAll, myAll ? "Désactiver « Tous les dépôts »" : "Activer « Tous les dépôts »", "all") +
+      `</div></div>`;
+    const addCard = addable.length
+      ? `<form method="post" action="/app/repos/add" class="card">${csrfField(csrf)}<h2>Ajouter un dépôt</h2>` +
+        `<label for="add-repo">Dépôt où l'app est installée</label><select id="add-repo" name="repo">` +
+        addable.map(([, r]) => `<option value="${esc(r.fullName)}">${esc(r.fullName)}</option>`).join("") +
+        `</select><div class="actions"><button type="submit">Ajouter</button></div></form>`
+      : "";
     const body =
       notice +
       warning +
+      modeCard +
+      addCard +
       (rows
-        ? `<table><thead><tr><th>Dépôt</th><th>État</th><th>Réglages</th></tr></thead><tbody>${rows}</tbody></table>`
-        : `<p class="muted">Aucun dépôt : installez l'app GitHub sur vos dépôts.</p>`) +
+        ? `<div class="card table-card"><table><thead><tr><th>Dépôt</th><th>Réglages</th><th>Revue</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<div class="card"><p class="muted">${
+            names.size ? "Aucun dépôt ajouté : choisissez-en un ci-dessus, ou activez « Tous les dépôts »." : "Aucun dépôt : installez l'app GitHub sur vos dépôts."
+          }</p></div>`) +
       `<div class="card"><h2>Auteurs autorisés de vos dépôts</h2>` +
       `<p>Seules les PR (et les mentions) de ces comptes GitHub sont relues, sauf réglage propre à un dépôt. ` +
       `Actuellement : <strong>${esc(gs.allowedAuthors.join(", ")) || "aucun"}</strong>${mine ? "" : ' <span class="muted">(valeur par défaut)</span>'}.</p>` +
       `<form method="post" action="/app/repos/authors">${csrfField(csrf)}<label for="default_authors">Logins GitHub, séparés par des virgules ou des espaces (vide = valeur par défaut)</label>` +
-      `<input id="default_authors" name="allowed_authors" size="60" value="${esc(mine?.join(", ") ?? "")}" placeholder="${esc(defaultsForEmpty(me.id).join(", "))}"> ` +
-      `<button type="submit">Enregistrer</button></form></div>` +
+      `<input id="default_authors" name="allowed_authors" size="60" value="${esc(mine?.join(", ") ?? "")}" placeholder="${esc(defaultsForEmpty(me.id).join(", "))}">` +
+      `<div class="actions"><button type="submit">Enregistrer</button></div></form></div>` +
       (me.role === "admin"
         ? `<div class="card"><h2>Auteurs autorisés de l'instance</h2>` +
           `<p>Pour les dépôts rattachés à aucun compte, et valeur par défaut des administrateurs sans liste propre. ` +
           `Actuellement : <strong>${esc(authors.instanceList().join(", ")) || "aucun"}</strong>.</p>` +
           `<form method="post" action="/app/repos/instance-authors">${csrfField(csrf)}<label for="instance_authors">Logins GitHub, séparés par des virgules ou des espaces (vide = aucun)</label>` +
-          `<input id="instance_authors" name="allowed_authors" size="60" value="${esc(authors.instanceList().join(", "))}"> ` +
-          `<button type="submit">Enregistrer</button></form></div>`
+          `<input id="instance_authors" name="allowed_authors" size="60" value="${esc(authors.instanceList().join(", "))}">` +
+          `<div class="actions"><button type="submit">Enregistrer</button></div></form></div>`
         : "") +
-      `<div class="card"><h2>Valeurs globales</h2><p class="muted">Utilisées quand un dépôt n'a pas de réglage propre : <code>.env</code>, sauf l'ordre des fournisseurs (page Fournisseurs).</p><table>` +
+      `<details class="card"><summary>Valeurs globales</summary><p class="hint">Utilisées quand un dépôt n'a pas de réglage propre : <code>.env</code>, sauf l'ordre des fournisseurs (page Fournisseurs).</p><table>` +
       `<tr><th>Branches cibles</th><td>${esc(gs.targetBranches.join(", "))}</td></tr>` +
       `<tr><th>Langue</th><td>${esc(gs.language)}</td></tr>` +
       `<tr><th>Consignes</th><td>${gs.instructions ? `<pre>${esc(gs.instructions)}</pre>` : '<span class="muted">aucune</span>'}</td></tr>` +
       `<tr><th>Publication</th><td>${esc(PUBLISH_LABELS[gs.publishMode])}</td></tr>` +
       `<tr><th>Mode de revue</th><td>${esc(STRATEGY_LABELS[gs.reviewStrategy])}</td></tr>` +
-      `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.join(" → "))}</td></tr></table></div>`;
+      `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.join(" → "))}</td></tr></table></details>`;
     return render(reply, "Dépôts", body, req, { status });
   }
 
@@ -189,9 +259,9 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const body =
       notice +
       `<p><a href="/app/repos">← Dépôts</a> · <a href="https://github.com/${esc(repo)}">Voir sur GitHub</a></p>` +
-      `<p class="muted">Champ vide = valeur globale (indiquée en gris).</p>` +
-      `<form method="post" action="/app/repos/${esc(repo)}">${csrfField(csrf)}` +
-      `<label><input type="checkbox" name="enabled"${(form ? form.enabled === "on" : o?.enabled !== false) ? " checked" : ""}> Relire les PR de ce dépôt</label>` +
+      `<p class="lead">Champ vide = valeur globale (indiquée en gris).</p>` +
+      `<form method="post" action="/app/repos/${esc(repo)}" class="card">${csrfField(csrf)}` +
+      `<label class="check"><input type="checkbox" name="enabled"${(form ? form.enabled === "on" : o ? o.enabled : allFor(repo)) ? " checked" : ""}> Relire les PR de ce dépôt</label>` +
       `<label for="allowed_authors">Auteurs autorisés (logins GitHub, séparés par des virgules ou des espaces)</label>` +
       `<input id="allowed_authors" name="allowed_authors" size="60" value="${v(o?.allowedAuthors?.join(", "), "allowed_authors")}" placeholder="${esc(gs.allowedAuthors.join(", "))}">` +
       `<label for="target_branches">Branches cibles relues, séparées par des espaces (<code>*</code> = toutes)</label>` +
@@ -212,11 +282,13 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       `</select><p class="muted">Le mode agent exige un identifiant Claude (abonnement ou clé API) ; sinon, ou en cas d'échec, la revue repasse en mode simple.</p>` +
       `<label for="provider_order">Ordre des fournisseurs (repli sur le suivant en cas d'échec), séparés par des espaces ou des virgules</label>` +
       `<input id="provider_order" name="provider_order" size="60" value="${v(o?.providerOrder?.join(" "), "provider_order")}" placeholder="${esc(gs.providerOrder.join(" "))}">` +
-      `<p class="muted">Identifiants : ${PROVIDER_IDS.map((id) => `<code>${id}</code>${configured.includes(id) ? "" : " (non configuré)"}`).join(", ")}. ` +
+      `<p class="hint">Identifiants : ${PROVIDER_IDS.map((id) => `<code>${id}</code>${configured.includes(id) ? ` (${esc(providerName(ctx, ownerOf(repo), id))})` : " (non configuré)"}`).join(", ")}. ` +
       `Un fournisseur non configuré est sauté.</p>` +
-      `<p><button type="submit">Enregistrer</button></p></form>` +
+      `<div class="actions"><button type="submit">Enregistrer</button></div></form>` +
       (o
-        ? `<form method="post" action="/app/repos/${esc(repo)}/reset">${csrfField(csrf)}<button type="submit" class="secondary">Revenir aux valeurs globales</button></form>`
+        ? `<form method="post" action="/app/repos/${esc(repo)}/reset" class="actions">${csrfField(csrf)}<button type="submit" class="secondary">Revenir aux valeurs globales</button>` +
+          (allFor(repo) ? "" : `<span class="hint">« Tous les dépôts » est désactivé : ce dépôt sera aussi retiré de la liste.</span>`) +
+          `</form>`
         : "");
     return render(reply, repo, body, req, { status });
   };
@@ -242,11 +314,21 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     return editPage(req, reply, repo, store.get(repo), `<p class="ok">Réglages enregistrés.</p>${warn}`);
   });
 
+  app.post("/app/repos/:owner/:name/toggle", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const repo = repoOf(req);
+    if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
+    const on = (req.body as { enabled?: unknown }).enabled === "on";
+    store.save(repo, { ...(store.get(repo) ?? BLANK), enabled: on });
+    req.log.info({ repo, login: (req as AuthedRequest).session.login, enabled: on }, "dépôt activé ou désactivé");
+    return reply.redirect("/app/repos");
+  });
+
   app.post("/app/repos/:owner/:name/reset", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const repo = repoOf(req);
     if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
     store.reset(repo);
-    return reply.redirect(`/app/repos/${repo}`);
+    // Mode manuel : sans réglage, le dépôt n'est plus dans la liste ; retour à la liste.
+    return reply.redirect(allFor(repo) ? `/app/repos/${repo}` : "/app/repos");
   });
 
   return store;

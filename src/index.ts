@@ -11,6 +11,7 @@ import { RepoSettingsStore } from "./review/settings.js";
 import { OwnershipStore } from "./accounts/ownership.js";
 import { AuthorStore } from "./accounts/authors.js";
 import { ProviderOrderStore } from "./accounts/orders.js";
+import { RepoModeStore } from "./accounts/repo-mode.js";
 import { ReviewStore } from "./review/store.js";
 import { buildServer } from "./server.js";
 
@@ -35,6 +36,7 @@ const credentials = new Credentials(db, env, secrets);
 const ownership = new OwnershipStore(db);
 const authors = new AuthorStore(db, env);
 const orders = new ProviderOrderStore(db, env);
+const repoModes = new RepoModeStore(db, env);
 const holder: { service?: ReviewService } = {};
 const app = buildServer({
   env,
@@ -55,7 +57,12 @@ holder.service = new ReviewService({
   providers: (order, ownerId) => credentials.providers(ownerId, order),
   settings: (repo) => {
     const owner = ownership.ownerOfRepo(repo) ?? null;
-    return repoSettings.effective(repo, { allowedAuthors: authors.defaultFor(owner), providerOrder: orders.defaultFor(owner) });
+    return repoSettings.effective(repo, {
+      // REP-01 : sans réglage propre, un dépôt est relu si « Tous les dépôts » est activé pour son compte.
+      enabled: repoModes.allRepos(owner),
+      allowedAuthors: authors.defaultFor(owner),
+      providerOrder: orders.defaultFor(owner),
+    });
   },
   agent: (order, ownerId) => {
     const found = credentials.agent(ownerId, order);

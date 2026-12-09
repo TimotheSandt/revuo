@@ -4,9 +4,10 @@ import { envAccounts } from "./users.js";
 
 /**
  * Réglages de l'instance enregistrés sur le site (remplacent `ALLOWED_AUTHORS` et `PROVIDER_ORDER` de `.env`) ;
+ * `all_repos` : `["off"]` quand « Tous les dépôts » est désactivé pour l'instance (absent = activé) ;
  * `legacy_imported` : variables de `.env` déjà copiées en base, jamais recopiées (src/config/legacy.ts).
  */
-export type InstanceSettingName = "allowed_authors" | "provider_order" | "legacy_imported";
+export type InstanceSettingName = "allowed_authors" | "provider_order" | "legacy_imported" | "all_repos";
 
 /** Réglages de l'instance (table `instance_settings`), valeurs en JSON. */
 export class InstanceSettings {

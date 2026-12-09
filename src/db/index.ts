@@ -150,6 +150,8 @@ const MIGRATIONS: Migration[] = [
      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
    );
    ALTER TABLE users ADD COLUMN provider_order TEXT`,
+  // REP-01 : « Tous les dépôts » du compte (1 = tout dépôt installé est relu, 0 = seulement ceux ajoutés à la main).
+  `ALTER TABLE users ADD COLUMN all_repos INTEGER NOT NULL DEFAULT 1`,
 ];
 
 /**
