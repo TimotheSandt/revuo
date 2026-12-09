@@ -163,11 +163,16 @@ Changements de comportement : ces variables de `.env` ne sont plus lues (copiée
 
 Changements de comportement : les fournisseurs existants gardent leur identifiant (celui du type) ; dans un partage reçu, l'ordre du compte choisit les fournisseurs par type ; un fournisseur n'apparaît sur la page qu'une fois ajouté (nom, clé, modèle ou URL enregistrés ; ceux déjà configurés apparaissent d'office, sous le nom de leur type) ; ajouter un fournisseur alors qu'un ordre est enregistré le met en fin d'ordre ; un interrupteur de dépôt crée une ligne de réglages sans autre surcharge (« Valeurs globales » reste affiché).
 
+## Style « Éditorial doux » (WEB-11)
+| ID | Preuve |
+|---|---|
+| WEB-11 | Direction choisie par l'utilisateur le 2026-12-09 parmi des maquettes (mélange des directions « Éditorial » et « Atelier doux », menu latéral). `src/web/html.ts` : `CSS` réécrite (fond gris-vert, cartes blanches arrondies, vert sarcelle, titres Newsreader, texte Plus Jakarta Sans, thème sombre, mobile sous 760 px), `layout` (menu latéral en carte avec le nom du site, compte et déconnexion en bas, plus de barre du haut), `badge` accepte `accent`. Polices servies par `src/web/index.ts` `GET /static/fonts/:name` depuis les paquets `@fontsource-variable/newsreader` et `@fontsource-variable/plus-jakarta-sans` (licence OFL, aucun appel à un service tiers, repli sur les polices système). Tableau de bord (`src/web/history.ts`) : phrase de résumé, liste des dernières revues, carte « Par fournisseur, 7 jours ». Fournisseurs : pastille du type, « Par défaut » plein, détails en tuiles, ordre de repli numéroté. Dépôts : « Tous les dépôts » en bandeau quand il est actif. Tests `tests/web-style.test.ts` (polices servies, 404 sinon, CSS sans adresse externe), `tests/web-history.test.ts` inchangé et vert. Rendu vérifié dans un navigateur (bureau clair et sombre, 375 px) sur des données d'exemple. |
+
 ## Essai réel
 Plan pas à pas pour essayer `dev` sur un VPS contre un vrai GitHub et de vrais modèles, avec journal à remplir : [ESSAI-VPS.md](ESSAI-VPS.md). **Absent** : essai pas encore fait (2026-12-08).
 
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (20 fichiers, 236 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (refonte du site, PRV-09 et REP-01, après le lot USR-06).
+`npm run typecheck`, `npm run lint`, `npm test` (21 fichiers, 238 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (style « Éditorial doux », WEB-11, sur la refonte PRV-09 et REP-01).
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
 Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 
