@@ -249,7 +249,8 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
   const providerFields = (repo: string, o: RepoOverrides | undefined, form?: Record<string, unknown>) => {
     const owner = ownerOf(repo);
     const known = knownProviderIds(ctx, owner);
-    const configured = new Set(ctx.credentials.providers(owner, known).map((p) => p.id));
+    // Identifiants du compte (ses fournisseurs, et les types servis par un partage reçu) qui donnent un fournisseur utilisable.
+    const configured = new Set(known.filter((id) => ctx.credentials.providers(owner, [id]).length > 0));
     const accountOrder = ctx.orders.defaultFor(owner).filter((id) => configured.has(id));
     const saved = o?.providerOrder ?? null;
     const simple = saved && (saved.length === 1 || (saved.length === 2 && saved[1] === REST_OF_DEFAULT)) && saved[0] !== REST_OF_DEFAULT;
@@ -258,7 +259,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const fallback = form ? form.provider_fallback === "on" : simple ? saved.length === 2 : true;
     const custom = form ? (str("provider_order") ?? "") : saved && !simple ? saved.join(" ") : "";
     const label = (id: string) => `${providerName(ctx, owner, id)} (${id})`;
-    const options = [...configured].map((id) => `<option value="${esc(id)}"${id === main ? " selected" : ""}>${esc(label(id))}</option>`).join("");
+    // Choix enregistré devenu indisponible (clé retirée, limite atteinte) : gardé dans la liste pour ne pas être perdu à l'enregistrement.
+    const choices = main && !configured.has(main) ? [main, ...configured] : [...configured];
+    const options = choices
+      .map((id) => `<option value="${esc(id)}"${id === main ? " selected" : ""}>${esc(label(id))}${configured.has(id) ? "" : " (indisponible)"}</option>`)
+      .join("");
     return (
       `<label for="provider_main">Fournisseur d'IA</label><select id="provider_main" name="provider_main">` +
       `<option value="">Par défaut du compte${accountOrder[0] ? ` : ${esc(label(accountOrder[0]))}` : " (aucun configuré)"}</option>${options}</select>` +

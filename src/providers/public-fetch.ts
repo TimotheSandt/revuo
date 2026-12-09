@@ -122,10 +122,15 @@ export const publicFetch: typeof fetch = (input, init) =>
           } else chunks.push(c);
         });
         res.on("end", () => {
-          const h = new Headers();
-          for (const [k, v] of Object.entries(res.headers)) if (typeof v === "string") h.set(k, v);
-          const status = res.statusCode ?? 502;
-          resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks), { status, headers: h }));
+          // Une erreur ici (statut ou en-tête refusés par Response) rejette la promesse au lieu d'arrêter le processus.
+          try {
+            const h = new Headers();
+            for (const [k, v] of Object.entries(res.headers)) if (typeof v === "string") h.set(k, v);
+            const status = res.statusCode ?? 502;
+            resolve(new Response(status === 204 || status === 205 || status === 304 ? null : Buffer.concat(chunks), { status, headers: h }));
+          } catch (e) {
+            reject(e);
+          }
         });
         res.on("error", (e) => reject(e));
       },

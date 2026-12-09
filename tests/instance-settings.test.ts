@@ -36,6 +36,10 @@ describe("migration des variables retirées de .env", () => {
     expect(again.imported).toEqual([]);
     expect(again.ignored.sort()).toEqual(["ALLOWED_AUTHORS", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "PROVIDER_ORDER"]);
     expect(t.secrets.get(instanceSecretName("claude-api"))).toBeUndefined();
+    // Jeton ignoré au premier démarrage (déjà sur le site), retiré ensuite du site : il ne revient pas non plus.
+    t.secrets.delete(instanceSecretName("claude-subscription"));
+    expect(importLegacyEnv(legacy, t.db, t.secrets).imported).toEqual([]);
+    expect(t.secrets.get(instanceSecretName("claude-subscription"))).toBeUndefined();
     // Les valeurs ne sont jamais en clair en base.
     expect(JSON.stringify(t.db.prepare("SELECT * FROM secrets").all())).not.toContain("sk-env");
   });

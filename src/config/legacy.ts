@@ -43,9 +43,13 @@ export function importLegacyEnv(source: NodeJS.ProcessEnv, db: DatabaseSync, sec
   try {
     const done = new Set(settings.get("legacy_imported") ?? []);
     /** Copie `name` si la base n'a pas encore de valeur et si la variable n'a jamais été copiée. */
+    const before = done.size;
     const take = (name: string, present: boolean, write: () => void) => {
-      if (done.has(name) || present) out.ignored.push(name);
-      else {
+      if (done.has(name) || present) {
+        out.ignored.push(name);
+        // Valeur déjà saisie sur le site : la variable est aussi marquée, pour qu'une clé retirée plus tard ne revienne pas.
+        done.add(name);
+      } else {
         write();
         out.imported.push(name);
         done.add(name);
@@ -58,7 +62,7 @@ export function importLegacyEnv(source: NodeJS.ProcessEnv, db: DatabaseSync, sec
     if (order.length) take("PROVIDER_ORDER", settings.get("provider_order") !== undefined, () => settings.set("provider_order", [...new Set(order)]));
     const authors = csv(source.ALLOWED_AUTHORS, true);
     if (authors.length) take("ALLOWED_AUTHORS", settings.get("allowed_authors") !== undefined, () => settings.set("allowed_authors", [...new Set(authors)]));
-    if (out.imported.length) settings.set("legacy_imported", [...done]);
+    if (done.size !== before) settings.set("legacy_imported", [...done]);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");

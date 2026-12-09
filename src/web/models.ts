@@ -10,6 +10,11 @@ export interface ModelQuery {
   headers?: Record<string, string>;
 }
 
+/** Éléments d'une liste qui sont des objets ; rien si la réponse n'est pas une liste. */
+const objects = (v: unknown): Record<string, unknown>[] =>
+  Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x)) : [];
+const field = (list: Record<string, unknown>[], k: string): string[] => list.map((m) => m[k]).filter((x): x is string => typeof x === "string");
+
 const MODEL_ID = /^[\w.:/@+-]{1,200}$/;
 const MAX_MODELS = 500;
 
@@ -21,8 +26,7 @@ export async function fetchModels(q: ModelQuery, f: typeof fetch = fetch): Promi
   let url: string;
   const headers: Record<string, string> = { accept: "application/json" };
   let fetcher = f;
-  let pick: (body: unknown) => string[] = (body) =>
-    ((body as { data?: { id?: unknown }[] }).data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
+  let pick: (body: unknown) => string[] = (body) => field(objects((body as { data?: unknown }).data), "id");
   switch (q.type) {
     case "claude-api":
       if (!q.key) return { error: "clé absente" };
@@ -44,15 +48,24 @@ export async function fetchModels(q: ModelQuery, f: typeof fetch = fetch): Promi
       url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
       headers["x-goog-api-key"] = q.key;
       pick = (body) =>
-        ((body as { models?: { name?: unknown; supportedGenerationMethods?: unknown }[] }).models ?? [])
-          .filter((m) => !Array.isArray(m.supportedGenerationMethods) || m.supportedGenerationMethods.includes("generateContent"))
-          .map((m) => (typeof m.name === "string" ? m.name.replace(/^models\//, "") : undefined))
-          .filter((id): id is string => id !== undefined);
+        field(
+          objects((body as { models?: unknown }).models).filter(
+            (m) => !Array.isArray(m.supportedGenerationMethods) || m.supportedGenerationMethods.includes("generateContent"),
+          ),
+          "name",
+        ).map((name) => name.replace(/^models\//, ""));
       break;
     case "ollama":
     case "openai-compatible":
       if (!q.baseUrl) return { error: "URL absente" };
-      url = `${q.baseUrl.replace(/\/+$/, "")}/models`;
+      try {
+        // Paramètres de l'URL conservés (`/v1?tenant=x` → `/v1/models?tenant=x`), comme pour les complétions.
+        const u = new URL(q.baseUrl);
+        u.pathname = `${u.pathname.replace(/\/+$/, "")}/models`;
+        url = u.toString();
+      } catch {
+        return { error: "URL invalide" };
+      }
       Object.assign(headers, q.headers ?? {});
       if (q.key) headers.authorization = `Bearer ${q.key}`;
       if (q.publicOnly) fetcher = publicFetch;

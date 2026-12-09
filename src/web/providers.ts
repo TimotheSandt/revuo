@@ -114,6 +114,8 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const v = urlVarOf(i.p);
     return v && i.id === i.type && req.user.role === "admin" ? env[v] : undefined;
   };
+  const envHeaders = (i: Inst) =>
+    i.type === "ollama" ? deps.env.OLLAMA_EXTRA_HEADERS : i.type === "openai-compatible" ? deps.env.OPENAI_COMPAT_EXTRA_HEADERS : undefined;
   const inst = (req: AuthedRequest, id: string): Inst | undefined => {
     const type = instanceType(deps.secrets, (x) => secretFor(req, x, "type"), id);
     const p = type && known(type);
@@ -141,8 +143,11 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
   const orderView = (req: AuthedRequest) => {
     const ids = added(req).map((i) => i.id);
     const saved = ctx.orders.saved(ownerOf(req));
-    const inOrder = (saved ?? [...PROVIDER_IDS, ...ids]).filter((id, n, all) => ids.includes(id) && all.indexOf(id) === n);
-    return { saved, inOrder, outside: saved ? ids.filter((id) => !inOrder.includes(id)) : [] };
+    // Ordre enregistré : gardé entier (un type sans fournisseur propre peut servir par un partage reçu).
+    // Ordre implicite : fournisseurs ajoutés, et types utilisables seulement par un partage.
+    const shared = PROVIDER_IDS.filter((t) => !ids.includes(t) && ctx.credentials.providers(ownerOf(req), [t]).length > 0);
+    const inOrder = saved ? saved.filter((id, n) => saved.indexOf(id) === n) : [...PROVIDER_IDS.filter((t) => ids.includes(t) || shared.includes(t)), ...ids.filter((id) => !isProviderId(id))];
+    return { saved, inOrder, outside: ids.filter((id) => !inOrder.includes(id)) };
   };
 
   /**
@@ -484,7 +489,8 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
         key: get(req, i.id, "key"),
         baseUrl: siteUrl ?? envUrl(req, i),
         publicOnly: siteUrl !== undefined,
-        headers: rawHeaders ? (JSON.parse(rawHeaders) as Record<string, string>) : undefined,
+        // URL du site : ses seuls en-têtes ; URL de .env : ceux de .env (jamais envoyés à une autre adresse).
+        headers: siteUrl ? (rawHeaders ? (JSON.parse(rawHeaders) as Record<string, string>) : undefined) : envHeaders(i),
       },
       deps.fetch ?? fetch,
     );

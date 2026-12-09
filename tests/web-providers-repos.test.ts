@@ -119,6 +119,9 @@ describe("plusieurs fournisseurs du même type (PRV-10)", () => {
     await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-2" });
     expect(store.effective("timothe/alpha", { providerOrder: orders.defaultFor(null) }).providerOrder).toEqual(["ollama-2"]);
     expect((await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-7" })).statusCode).toBe(400);
+    // Fournisseur du dépôt devenu inutilisable (modèle retiré) : toujours proposé et sélectionné, pour ne pas être perdu.
+    secrets.delete(instanceSecretName("ollama-2", "model"));
+    expect((await b.get("/app/repos/Timothe/alpha")).body).toContain('<option value="ollama-2" selected>GPU bureau (ollama-2) (indisponible)</option>');
     // Suppression : seul ce fournisseur disparaît.
     await b.post("/app/providers/ollama-2/remove", { _csrf: csrf });
     expect(secrets.get(instanceSecretName("ollama-2", "url"))).toBeUndefined();
@@ -170,6 +173,13 @@ describe("fetchModels", () => {
       throw new Error("https://secret@x");
     }) as typeof fetch;
     expect(await fetchModels({ type: "openai", key: "k" }, down)).toEqual({ error: "fournisseur injoignable" });
+    // Réponse mal formée : erreur courte, pas d'exception.
+    expect(await fetchModels({ type: "mistral", key: "k" }, fake({ data: [null, 3, { id: "ok" }] }))).toEqual({ models: ["ok"] });
+    expect(await fetchModels({ type: "mistral", key: "k" }, fake({ data: {} }))).toEqual({ error: "aucun modèle renvoyé" });
+    expect((await fetchModels({ type: "gemini", key: "g" }, fake({ models: "x" }))).error).toBeDefined();
+    // Paramètres de l'URL conservés.
+    await fetchModels({ type: "openai-compatible", baseUrl: "https://api.example/v1?tenant=x" }, fake({ data: [{ id: "m" }] }));
+    expect(calls.at(-1)!.url).toBe("https://api.example/v1/models?tenant=x");
   });
 });
 
