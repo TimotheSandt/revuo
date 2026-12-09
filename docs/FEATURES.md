@@ -35,6 +35,9 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | WEB-07 | Historique des revues | Fait |
 | WEB-08 | Coûts et usage par fournisseur | Fait |
 | WEB-09 | Clés fournisseurs : saisie, remplacement, jamais affichées | Fait |
+| WEB-10 | Refonte de l'interface : menu latéral avec page active, cartes, pastilles d'état, interrupteurs, mise en page mobile, page de connexion centrée | Fait |
+| PRV-09 | Page Fournisseurs : « Ajouter un fournisseur » (choix du type, nom libre, paramètres propres au type, modèles suggérés ou récupérés auprès du fournisseur), modification, suppression, ordre de repli réglé par boutons | Fait |
+| REP-01 | Dépôts : interrupteur « Tous les dépôts » (activé par défaut, nouveaux dépôts relus d'office), sinon ajout manuel ; activation et désactivation par dépôt dans les deux cas | Fait |
 
 ## M3 : autres fournisseurs
 | ID | Fonctionnalité | Statut |

@@ -83,6 +83,9 @@ Reportez les deux valeurs générées, puis renseignez :
 
 **Sauvegardez `MASTER_KEY` dans votre gestionnaire de mots de passe** : sans elle, les secrets en base sont perdus.
 
+### Dépôts relus
+Page **Dépôts** : l'interrupteur **Tous les dépôts** (activé par défaut) fait relire chaque dépôt où l'app est installée, nouveaux dépôts compris. Désactivé, seuls les dépôts ajoutés à la main (**Ajouter un dépôt**) sont relus. Dans les deux cas, chaque dépôt a son interrupteur pour suspendre ses revues.
+
 ### Fournisseurs d'IA
 Les identifiants se saisissent sur le site, page **Fournisseurs**, une fois connecté (étape 9). Ils sont chiffrés en base et jamais réaffichés. Un administrateur règle ceux de l'instance (ses dépôts et ceux qui ne sont rattachés à aucun compte), chaque membre règle les siens.
 
@@ -97,9 +100,9 @@ Les identifiants se saisissent sur le site, page **Fournisseurs**, une fois conn
 | Ollama | `ollama` | clé facultative | `OLLAMA_MODEL` |
 | vLLM, LM Studio, autre API compatible OpenAI | `openai-compatible` | selon le serveur | `OPENAI_COMPAT_MODEL` |
 
-Sur la page **Fournisseurs**, chaque compte peut aussi :
+Sur la page **Fournisseurs**, le bouton **Ajouter un fournisseur** propose les types du tableau ; on choisit un type, on lui donne un nom libre, puis ses réglages (clé, URL pour Ollama ou une API compatible, modèle). Le champ Modèle propose des modèles connus ; sur la page du fournisseur, **Récupérer la liste des modèles du fournisseur** interroge son API avec la clé enregistrée. Chaque compte peut aussi :
 - **choisir un modèle** par fournisseur (vide = modèle par défaut de `.env`) ;
-- **régler l'ordre de repli par défaut** : si le premier échoue (quota, panne), le suivant prend le relais. Vide = tous les fournisseurs, dans l'ordre du tableau ; ceux sans clé sont sautés. Un dépôt peut avoir son propre ordre (page **Dépôts**, champ « Ordre des fournisseurs »), par exemple un modèle local gratuit pour un dépôt personnel et Claude pour un dépôt de travail ;
+- **régler l'ordre de repli par défaut** avec les flèches : si le premier échoue (quota, panne), le suivant prend le relais. Sans ordre enregistré, tous les fournisseurs ajoutés, dans l'ordre du tableau ; un fournisseur ajouté ensuite se place en fin d'ordre. Un dépôt peut avoir son propre ordre (page **Dépôts**, champ « Ordre des fournisseurs »), par exemple un modèle local gratuit pour un dépôt personnel et Claude pour un dépôt de travail ;
 - **brancher son propre Ollama ou vLLM** : saisir son URL (`https://…/v1`), un jeton (champ clé, envoyé en `Authorization: Bearer`) et au besoin des en-têtes d'authentification en JSON (ex. jeton Cloudflare Access). L'URL doit être **publique et en HTTPS** : localhost, adresses privées (réseau local, Tailscale), lien local et adresses de métadonnées sont refusés, l'adresse est revérifiée à chaque appel et une redirection n'est pas suivie. Le serveur est exposé par un tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok) ou derrière un reverse proxy avec authentification : voir [TUNNELS.md](TUNNELS.md).
 
 Serveur de modèles de l'instance sur le réseau interne (ex. Ollama joint par Tailscale) : seul l'administrateur du serveur peut viser une adresse privée, par `OLLAMA_BASE_URL` (ex. `http://100.64.0.2:11434/v1`) ou `OPENAI_COMPAT_BASE_URL` dans `.env`, avec au besoin `OLLAMA_EXTRA_HEADERS` / `OPENAI_COMPAT_EXTRA_HEADERS`. Ce serveur ne sert qu'aux dépôts de l'instance et des administrateurs, jamais aux membres.

@@ -153,11 +153,20 @@ Doc du jalon : `docs/INSTALLATION.md` « Plusieurs comptes » (inscription, inst
 
 Changements de comportement : ces variables de `.env` ne sont plus lues (copiées une fois en base puis ignorées) ; sans ordre enregistré, tous les fournisseurs qui ont une clé sont essayés (avant : `claude-subscription,claude-api`) ; un membre peut brancher son propre serveur de modèles par une URL publique.
 
+## Refonte du site, fournisseurs et dépôts (WEB-10, PRV-09, REP-01)
+| ID | Preuve |
+|---|---|
+| WEB-10 | `src/web/html.ts` `layout` (barre du haut, menu latéral, `aria-current` sur la page active, gabarit centré hors connexion), `badge`, `toggleForm` (interrupteur sans script, `aria-pressed`), `CSS` (thème clair et sombre, mobile sous 760 px). Rendu vérifié par captures Chrome headless des pages Fournisseurs, Ajouter un fournisseur, Dépôts (bureau et 390 px de large). Test `aria-current` dans `tests/web-providers-repos.test.ts`. |
+| PRV-09 | `src/providers/catalog.ts` `PROVIDER_TYPES` (description, page de la clé, modèles suggérés) ; `src/web/providers.ts` : `GET /app/providers/new` (choix du type, types déjà ajoutés grisés), `POST /app/providers/add` (nom libre chiffré comme réglage `name`, clé, URL publique et en-têtes, modèle avec `<datalist>`), page de modification `GET /app/providers/<type>`, `POST …/remove` (tous les réglages et l'entrée de l'ordre), `POST /app/providers/order/move` (monter, descendre, retirer, remettre ; ordre vidé enregistré vide, `ProviderOrderStore.saveEmpty`), `POST …/models` → `src/web/models.ts` `fetchModels` (Anthropic, Mistral, OpenAI, OpenRouter, Gemini, Ollama et compatible ; URL du site jointe par `publicFetch` ; erreurs sans détail). Tests `tests/web-providers-repos.test.ts` (ajout, doublon et nom refusés, renommage, suppression, ordre, liste des modèles sur faux `fetch`), `tests/web-settings.test.ts`, `tests/credentials.test.ts` adaptés. |
+| REP-01 | Migration 14 (`users.all_repos`, défaut 1) ; `src/accounts/repo-mode.ts` `RepoModeStore` (instance pour les administrateurs, `instance_settings.all_repos`) ; `src/index.ts` passe `enabled: repoModes.allRepos(owner)` à `RepoSettingsStore.effective`, donc un dépôt sans réglage propre suit le mode de son compte. `src/web/repos.ts` : `POST /app/repos/mode`, `POST /app/repos/add`, `POST /app/repos/:owner/:name/toggle` ; en mode manuel la liste ne montre que les dépôts ajoutés et « Retirer » efface leur ligne. Tests `tests/web-providers-repos.test.ts` « Tous les dépôts ». |
+
+Changements de comportement : un fournisseur n'apparaît sur la page qu'une fois ajouté (nom, clé, modèle ou URL enregistrés ; ceux déjà configurés apparaissent d'office, sous le nom de leur type) ; ajouter un fournisseur alors qu'un ordre est enregistré le met en fin d'ordre ; un interrupteur de dépôt crée une ligne de réglages sans autre surcharge (« Valeurs globales » reste affiché).
+
 ## Essai réel
 Plan pas à pas pour essayer `dev` sur un VPS contre un vrai GitHub et de vrais modèles, avec journal à remplir : [ESSAI-VPS.md](ESSAI-VPS.md). **Absent** : essai pas encore fait (2026-12-08).
 
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (19 fichiers, 228 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (lot USR-06, puis correctif CSRF derrière proxy et téléchargement des codes de secours).
+`npm run typecheck`, `npm run lint`, `npm test` (20 fichiers, 234 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (refonte du site, PRV-09 et REP-01, après le lot USR-06).
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
 Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 
