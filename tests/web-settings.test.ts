@@ -2,16 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 import { loadEnv } from "../src/config/env.js";
 import { openDb } from "../src/db/index.js";
 import type { InstallationApi } from "../src/github/app.js";
-import { buildProviders } from "../src/providers/index.js";
+import { instanceSecretName, providerKeysFrom as keysFrom } from "../src/accounts/credentials.js";
+import type { SecretStore } from "../src/db/index.js";
+import { buildProviders, PROVIDER_IDS } from "../src/providers/index.js";
 import { ReviewService } from "../src/review/service.js";
 import { RepoSettingsStore } from "../src/review/settings.js";
 import { ReviewStore } from "../src/review/store.js";
-import { providerKeysFrom } from "../src/web/providers.js";
+import { parseHeaders, parseOrder } from "../src/web/providers.js";
+
+const providerKeysFrom = (secrets: SecretStore) => keysFrom(secrets, instanceSecretName);
 import { parseRepoForm } from "../src/web/repos.js";
 import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
-const baseEnv = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ALLOWED_AUTHORS: "alice", REVIEW_LANGUAGE: "français" });
+const baseEnv = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, REVIEW_LANGUAGE: "français" });
 
 describe("formulaire de dépôt", () => {
   it("champ vide = valeur globale, listes normalisées", () => {
@@ -39,9 +43,11 @@ describe("formulaire de dépôt", () => {
 });
 
 describe("réglages effectifs", () => {
-  it("surcharges par dépôt, sinon environnement, insensible à la casse", () => {
+  it("surcharges par dépôt, sinon valeurs du compte puis environnement, insensible à la casse", () => {
     const s = new RepoSettingsStore(openDb(":memory:"), baseEnv);
-    expect(s.effective("o/r").allowedAuthors).toEqual(["alice"]);
+    expect(s.effective("o/r").allowedAuthors).toEqual([]);
+    expect(s.effective("o/r").providerOrder).toEqual([...PROVIDER_IDS]);
+    expect(s.effective("o/r", { allowedAuthors: ["alice"] }).allowedAuthors).toEqual(["alice"]);
     s.save("O/R", { enabled: true, allowedAuthors: ["bob"], targetBranches: null, language: "English", instructions: null, publishMode: "request-changes", reviewStrategy: null, providerOrder: null });
     expect(s.effective("o/r")).toMatchObject({ allowedAuthors: ["bob"], targetBranches: ["*"], language: "English", publishMode: "request-changes", reviewStrategy: "simple" });
     s.reset("o/R");
@@ -79,7 +85,7 @@ describe("le pipeline applique les réglages du dépôt (WEB-05/06)", () => {
     const base = { enabled: true, allowedAuthors: ["bob"], targetBranches: null, language: null, instructions: null, publishMode: null };
     t.settings.save("o/r", { ...base, reviewStrategy: null, providerOrder: null });
     await t.svc.handle("pull_request", "d1", t.ev(1));
-    expect(t.providers).toHaveBeenLastCalledWith(["claude-subscription", "claude-api"], null); // PROVIDER_ORDER, instance
+    expect(t.providers).toHaveBeenLastCalledWith([...PROVIDER_IDS], null); // ordre implicite, instance
     t.settings.save("o/r", { ...base, reviewStrategy: "agent", providerOrder: ["gemini", "claude-api"] });
     await t.svc.handle("pull_request", "d2", t.ev(2));
     expect(t.agent).toHaveBeenLastCalledWith(["gemini", "claude-api"], null);
@@ -159,7 +165,8 @@ describe("pages Dépôts", () => {
   });
 
   it("ordre des fournisseurs : liste des identifiants, enregistrement, alerte si aucun n'est configuré (PRV-08)", async () => {
-    const { app, clock, db } = makeApp({ ANTHROPIC_API_KEY: "k-123456789" }, undefined, { listRepos: async () => [] });
+    const { app, clock, db, secrets } = makeApp({}, undefined, { listRepos: async () => [] });
+    secrets.set(instanceSecretName("claude-api"), "k-123456789");
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/repos/o/r");
@@ -205,38 +212,93 @@ describe("clés des fournisseurs (WEB-09)", () => {
     const raw = JSON.stringify(db.prepare("SELECT * FROM secrets").all());
     expect(raw).not.toContain(key);
     expect(providerKeysFrom(secrets)).toEqual({ anthropicApiKey: key });
-    expect(buildProviders(env, providerKeysFrom(secrets)).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(buildProviders(env, providerKeysFrom(secrets), PROVIDER_IDS).map((p) => p.id)).toEqual(["claude-api"]);
     await b.post("/app/providers/claude-api/delete", { _csrf: csrfOf(page.body) });
     expect(providerKeysFrom(secrets)).toEqual({});
   });
 
-  it("la clé du site prime sur l'environnement ; clé invalide refusée ; CSRF exigé", async () => {
+  it("aucune clé lue dans .env ; clé invalide refusée ; CSRF exigé", async () => {
     const { app, clock, secrets } = makeApp({ CLAUDE_CODE_OAUTH_TOKEN: "env-token-123" });
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/providers");
-    expect(page.body).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(page.body).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(providerKeysFrom(secrets).claudeOauthToken).toBeUndefined();
     expect((await b.post("/app/providers/claude-subscription", { _csrf: csrfOf(page.body), key: "court" })).statusCode).toBe(400);
     expect((await b.post("/app/providers/claude-subscription", { key: "site-token-12345" })).statusCode).toBe(403);
     await b.post("/app/providers/claude-subscription", { _csrf: csrfOf(page.body), key: "site-token-12345" });
-    expect((await b.get("/app/providers")).body).toContain("remplace CLAUDE_CODE_OAUTH_TOKEN");
     expect(providerKeysFrom(secrets).claudeOauthToken).toBe("site-token-12345");
   });
 
   it("liste les nouveaux fournisseurs avec leur modèle, sans réafficher l'URL (PRV-04..07)", async () => {
-    const { app, clock, secrets, env } = makeApp({ PROVIDER_ORDER: "gemini,openai", OPENAI_COMPAT_BASE_URL: "http://vllm-interne:8000/v1" });
+    const { app, clock, secrets, env } = makeApp({ OPENAI_COMPAT_BASE_URL: "http://vllm-interne:8000/v1" });
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/providers");
     for (const label of ["Mistral", "Google Gemini", "OpenAI", "OpenRouter", "Ollama", "vLLM"]) expect(page.body).toContain(label);
     expect(page.body).toContain("gemini-2.5-flash");
-    expect(page.body).toContain("absent, renseigner <code>OPENAI_MODEL</code>");
-    expect(page.body).toContain("absent, renseigner <code>OPENAI_COMPAT_MODEL</code>");
+    expect(page.body).toContain("aucun : choisissez-en un");
+    expect(page.body).toContain("définie dans <code>OPENAI_COMPAT_BASE_URL</code>");
     expect(page.body).not.toContain("vllm-interne");
     await b.post("/app/providers/gemini", { _csrf: csrfOf(page.body), key: "fausse-cle-gemini" });
     expect(providerKeysFrom(secrets)).toEqual({ geminiApiKey: "fausse-cle-gemini" });
-    // OpenAI reste inactif tant que OPENAI_MODEL manque.
+    // OpenAI reste inactif tant qu'aucun modèle n'est choisi (site ou OPENAI_MODEL).
     await b.post("/app/providers/openai", { _csrf: csrfOf(page.body), key: "fausse-cle-openai" });
-    expect(buildProviders(env, providerKeysFrom(secrets)).map((p) => p.id)).toEqual(["gemini"]);
+    expect(buildProviders(env, providerKeysFrom(secrets), ["gemini", "openai"]).map((p) => p.id)).toEqual(["gemini"]);
+    expect((await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "gpt 5; rm" })).statusCode).toBe(400);
+    await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "gpt-5.1" });
+    expect(buildProviders(env, providerKeysFrom(secrets), ["gemini", "openai"]).map((p) => p.id)).toEqual(["gemini", "openai"]);
+    expect((await b.get("/app/providers")).body).toContain("<code>gpt-5.1</code> <span class=\"muted\">(choisi sur le site)</span>");
+    await b.post("/app/providers/openai/model", { _csrf: csrfOf(page.body), model: "" });
+    expect(providerKeysFrom(secrets).models).toBeUndefined();
+  });
+
+  it("URL Ollama saisie sur le site : publique en HTTPS seulement, en-têtes chiffrés, jamais réaffichés", async () => {
+    const { app, clock, secrets, db } = makeApp();
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/providers")).body);
+    for (const url of ["http://ollama.exemple.fr/v1", "https://127.0.0.1/v1", "https://10.0.0.2:11434/v1", "https://[::1]/v1", "https://169.254.169.254/latest", "https://localhost/v1", "https://u:p@ollama.exemple.fr/v1"]) {
+      expect((await b.post("/app/providers/ollama/endpoint", { _csrf: csrf, url })).statusCode, url).toBe(400);
+    }
+    expect((await b.post("/app/providers/ollama/endpoint", { _csrf: csrf, url: "https://ollama.exemple.fr/v1", headers: '{"Host":"x"}' })).statusCode).toBe(400);
+    const ok = await b.post("/app/providers/ollama/endpoint", { _csrf: csrf, url: "https://ollama.exemple.fr/v1?jeton=secret-url", headers: '{"CF-Access-Client-Secret":"secret-entete"}' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toContain("ollama.exemple.fr");
+    expect(ok.body).not.toContain("secret-url");
+    expect(ok.body).not.toContain("secret-entete");
+    const raw = JSON.stringify(db.prepare("SELECT * FROM secrets").all());
+    expect(raw).not.toContain("secret-entete");
+    expect(providerKeysFrom(secrets)).toEqual({ urls: { ollama: "https://ollama.exemple.fr/v1?jeton=secret-url" }, headers: { ollama: { "CF-Access-Client-Secret": "secret-entete" } } });
+    await b.post("/app/providers/ollama/endpoint/delete", { _csrf: csrf });
+    expect(providerKeysFrom(secrets)).toEqual({});
+  });
+
+  it("ordre par défaut : celui de l'instance pour un administrateur, vide = tous", async () => {
+    const { app, clock, db } = makeApp();
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/providers")).body);
+    expect((await b.post("/app/providers/order", { _csrf: csrf, order: "gemini gpt" })).statusCode).toBe(400);
+    await b.post("/app/providers/order", { _csrf: csrf, order: "Gemini, claude-api" });
+    const row = db.prepare("SELECT value FROM instance_settings WHERE name = 'provider_order'").get() as { value: string };
+    expect(JSON.parse(row.value)).toEqual(["gemini", "claude-api"]);
+    await b.post("/app/providers/order", { _csrf: csrf, order: "" });
+    expect(db.prepare("SELECT value FROM instance_settings WHERE name = 'provider_order'").get()).toBeUndefined();
+  });
+});
+
+describe("validation des en-têtes et de l'ordre saisis sur le site", () => {
+  it("parseHeaders", () => {
+    expect(parseHeaders("")).toEqual({});
+    expect(parseHeaders('{"X-A":"1"}')).toEqual({ headers: { "X-A": "1" } });
+    for (const bad of ["x", "[]", '{"a b":"1"}', '{"X":"1\\n2"}', '{"Authorization":"x"}', '{"X":1}']) expect(parseHeaders(bad).error, bad).toBeDefined();
+    expect(parseHeaders('{"X":"secret-\\u0000"}').error).not.toContain("secret");
+  });
+  it("parseOrder", () => {
+    expect(parseOrder(" Gemini, ollama ")).toEqual({ order: ["gemini", "ollama"] });
+    expect(parseOrder(" ")).toEqual({ order: null });
+    expect(parseOrder("gemini gemini").error).toMatch(/une seule fois/);
+    expect(parseOrder("gpt").error).toMatch(/identifiants possibles/);
   });
 });

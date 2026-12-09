@@ -1,14 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Env } from "../config/env.js";
 import type { SecretStore } from "../db/index.js";
-import { envAccounts } from "./users.js";
+import { usesInstance } from "./instance.js";
 import { ProviderError } from "../providers/types.js";
 import { agentCredentials, buildProviders, KNOWN_PROVIDERS, type Billing, type Provider, type ProviderKeys } from "../providers/index.js";
 import { ShareStore, withinLimits } from "./shares.js";
 
 /**
  * Jeu d'identifiants d'IA utilisable pour une revue. `keyOwnerId` null = identifiants de l'instance
- * (`.env` et clés saisies par un administrateur) ; `shareId` non null = identifiants partagés par un autre compte (USR-04).
+ * (clés saisies par un administrateur, serveurs locaux de `.env`) ; `shareId` non null = identifiants partagés par un autre compte (USR-04).
  */
 export interface CredentialSet {
   keyOwnerId: number | null;
@@ -24,25 +24,38 @@ export interface SourcedProvider extends Provider {
   readonly source: CredentialSet;
 }
 
-/** Clés de l'instance saisies sur le site (WEB-09) ; elles priment sur `.env`. */
-export const instanceSecretName = (providerId: string) => `provider_key:${providerId}`;
-/** Clés propres à un compte (USR-03). */
-export const userSecretName = (userId: number, providerId: string) => `user:${userId}:provider_key:${providerId}`;
+/** Réglages d'un fournisseur saisis sur le site, tous chiffrés en base : clé, modèle, URL et en-têtes (Ollama, API compatible). */
+export type ProviderItem = "key" | "model" | "url" | "headers";
 
-/**
- * Environnement vu par un compte membre : aucune clé de `.env`, et pas de serveur local de l'instance
- * (Ollama, API compatible) qui s'utiliserait sans clé. Les modèles par défaut restent ceux de `.env`.
- */
-export function memberEnv(env: Env): Env {
-  const e: Record<string, unknown> = { ...env };
+const itemPart = (item: ProviderItem) => (item === "key" ? "provider_key" : `provider_${item}`);
+/** Réglages de l'instance saisis par un administrateur (WEB-09). */
+export const instanceSecretName = (providerId: string, item: ProviderItem = "key") => `${itemPart(item)}:${providerId}`;
+/** Réglages propres à un compte (USR-03). */
+export const userSecretName = (userId: number, providerId: string, item: ProviderItem = "key") => `user:${userId}:${itemPart(item)}:${providerId}`;
+
+/** Lit tous les réglages de fournisseurs d'une portée (instance ou compte). */
+export function providerKeysFrom(secrets: SecretStore, name: (providerId: string, item: ProviderItem) => string): ProviderKeys {
+  const keys: ProviderKeys = { models: {}, urls: {}, headers: {} };
   for (const p of KNOWN_PROVIDERS) {
-    e[p.envVar] = undefined;
-    if ("urlVar" in p) e[p.urlVar] = undefined;
+    const k = secrets.get(name(p.id, "key"));
+    if (k) keys[p.key] = k;
+    const m = secrets.get(name(p.id, "model"));
+    if (m) keys.models![p.id] = m;
+    if ("urlVar" in p) {
+      const u = secrets.get(name(p.id, "url"));
+      if (u) keys.urls![p.id] = u;
+      const h = secrets.get(name(p.id, "headers"));
+      if (h) keys.headers![p.id] = JSON.parse(h) as Record<string, string>;
+    }
   }
-  return e as Env;
+  for (const k of ["models", "urls", "headers"] as const) if (!Object.keys(keys[k]!).length) delete keys[k];
+  return keys;
 }
 
-/** Environnement de l'instance sans ses serveurs locaux (Ollama, API compatible) : partagé à un membre, il garde les clés. */
+/**
+ * Environnement de l'instance sans ses serveurs locaux (Ollama, API compatible), qui s'utiliseraient sans clé :
+ * celui d'un compte membre, et celui des identifiants de l'instance partagés à un membre. Les modèles restent ceux de `.env`.
+ */
 export function withoutLocalServers(env: Env): Env {
   const e: Record<string, unknown> = { ...env };
   for (const p of KNOWN_PROVIDERS) if ("urlVar" in p) e[p.urlVar] = undefined;
@@ -64,21 +77,12 @@ export class Credentials {
     this.shares = new ShareStore(db, now);
   }
 
-  private keysFrom(name: (providerId: string) => string): ProviderKeys {
-    const keys: ProviderKeys = {};
-    for (const p of KNOWN_PROVIDERS) {
-      const v = this.secrets.get(name(p.id));
-      if (v) keys[p.key] = v;
-    }
-    return keys;
-  }
-
   instanceKeys(): ProviderKeys {
-    return this.keysFrom(instanceSecretName);
+    return providerKeysFrom(this.secrets, instanceSecretName);
   }
 
   userKeys(userId: number): ProviderKeys {
-    return this.keysFrom((id) => userSecretName(userId, id));
+    return providerKeysFrom(this.secrets, (id, item) => userSecretName(userId, id, item));
   }
 
   /**
@@ -86,17 +90,14 @@ export class Credentials {
    * un compte inconnu ou absent (installation non rattachée) aussi.
    */
   usesInstance(userId: number | null): boolean {
-    if (userId === null) return true;
-    const r = this.db.prepare("SELECT login, role FROM users WHERE id = ?").get(userId) as { login: string; role: string } | undefined;
-    if (!r) return true;
-    return (envAccounts(this.env).get(r.login) ?? r.role) === "admin";
+    return usesInstance(this.db, this.env, userId);
   }
 
   /** Jeu d'identifiants propre au compte (ou à l'instance pour un administrateur). */
   ownSet(userId: number | null): CredentialSet {
     return this.usesInstance(userId)
       ? { keyOwnerId: null, shareId: null, env: this.env, keys: this.instanceKeys() }
-      : { keyOwnerId: userId, shareId: null, env: memberEnv(this.env), keys: this.userKeys(userId!) };
+      : { keyOwnerId: userId, shareId: null, env: withoutLocalServers(this.env), keys: this.userKeys(userId!) };
   }
 
   /**
@@ -181,7 +182,7 @@ export class Credentials {
     order: readonly string[],
   ): { creds: NonNullable<ReturnType<typeof agentCredentials>>; source: CredentialSet; billing: Billing } | undefined {
     for (const set of this.setsFor(userId)) {
-      const creds = agentCredentials(set.env, set.keys, order);
+      const creds = agentCredentials(set.keys, order);
       if (creds) return { creds, source: set, billing: { keyOwnerId: set.keyOwnerId, shareId: set.shareId } };
     }
     return undefined;

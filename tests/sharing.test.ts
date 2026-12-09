@@ -11,11 +11,13 @@ import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
+const ORDER = ["claude-api", "gemini"];
 
 function setup() {
   const db = openDb(":memory:");
-  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", ANTHROPIC_API_KEY: "cle-instance-123", PROVIDER_ORDER: "claude-api,gemini" });
+  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe" });
   const secrets = new SecretStore(db, masterKey);
+  secrets.set(instanceSecretName("claude-api"), "cle-instance-123");
   const add = (login: string, status = "active") =>
     Number(db.prepare("INSERT INTO users (login, github_id, role, status) VALUES (?,?, 'member', ?)").run(login, Math.floor(Math.random() * 1e9), status).lastInsertRowid);
   const creds = new Credentials(db, env, secrets, () => NOW);
@@ -61,7 +63,7 @@ describe("limites et partages (USR-04)", () => {
     t.secrets.set(userSecretName(bob, "gemini"), "cle-gemini-bob");
     t.secrets.set(userSecretName(alice, "claude-api"), "cle-claude-alice");
     const share = t.shares.upsert(alice, "bob", { maxCalls: 2, maxCostUsd: null });
-    const ids = () => t.creds.providers(bob, t.env.PROVIDER_ORDER).map((p) => `${p.id}:${p.billing?.keyOwnerId}:${p.billing?.shareId}`);
+    const ids = () => t.creds.providers(bob, ORDER).map((p) => `${p.id}:${p.billing?.keyOwnerId}:${p.billing?.shareId}`);
     expect(ids()).toEqual([`gemini:${bob}:null`, `claude-api:${alice}:${share.id}`]);
 
     t.shares.setSelfLimits(bob, { maxCalls: null, maxCostUsd: 1 });
@@ -87,7 +89,7 @@ describe("limites et partages (USR-04)", () => {
     const bob = t.add("bob");
     t.secrets.set(instanceSecretName("gemini"), "cle-gemini-instance");
     const share = t.shares.upsert(admin, "bob", { maxCalls: null, maxCostUsd: null });
-    expect(t.creds.providers(bob, t.env.PROVIDER_ORDER).map((p) => [p.id, p.billing])).toEqual([
+    expect(t.creds.providers(bob, ORDER).map((p) => [p.id, p.billing])).toEqual([
       ["claude-api", { keyOwnerId: null, shareId: share.id }],
       ["gemini", { keyOwnerId: null, shareId: share.id }],
     ]);
@@ -95,7 +97,7 @@ describe("limites et partages (USR-04)", () => {
     t.secrets.set(userSecretName(alice, "gemini"), "cle-gemini-alice");
     t.shares.upsert(alice, "bob", { maxCalls: null, maxCostUsd: null });
     t.db.prepare("UPDATE users SET status='suspended' WHERE id = ?").run(alice);
-    expect(t.creds.providers(bob, t.env.PROVIDER_ORDER).every((p) => p.billing?.keyOwnerId === null)).toBe(true);
+    expect(t.creds.providers(bob, ORDER).every((p) => p.billing?.keyOwnerId === null)).toBe(true);
   });
 
   it("réservation atomique : les appels en cours comptent dans la limite", async () => {
@@ -124,14 +126,16 @@ describe("limites et partages (USR-04)", () => {
 
   it("identifiants de l'instance partagés à un membre : sans les serveurs locaux", () => {
     const db = openDb(":memory:");
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", GEMINI_API_KEY: "cle-gemini", OLLAMA_BASE_URL: "http://10.0.0.2:11434/v1", OLLAMA_MODEL: "qwen", PROVIDER_ORDER: "gemini,ollama" });
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", OLLAMA_BASE_URL: "http://10.0.0.2:11434/v1", OLLAMA_MODEL: "qwen" });
     const add = (login: string) => Number(db.prepare("INSERT INTO users (login, github_id, role, status) VALUES (?,?, 'member', 'active')").run(login, Math.floor(Math.random() * 1e9)).lastInsertRowid);
-    const creds = new Credentials(db, env, new SecretStore(db, masterKey));
+    const secrets = new SecretStore(db, masterKey);
+    secrets.set(instanceSecretName("gemini"), "cle-gemini");
+    const creds = new Credentials(db, env, secrets);
     const admin = add("timothe");
     const bob = add("bob");
     creds.shares.upsert(admin, "bob", { maxCalls: null, maxCostUsd: null });
-    expect(creds.providers(admin, env.PROVIDER_ORDER).map((p) => p.id)).toEqual(["gemini", "ollama"]);
-    expect(creds.providers(bob, env.PROVIDER_ORDER).map((p) => p.id)).toEqual(["gemini"]);
+    expect(creds.providers(admin, ["gemini", "ollama"]).map((p) => p.id)).toEqual(["gemini", "ollama"]);
+    expect(creds.providers(bob, ["gemini", "ollama"]).map((p) => p.id)).toEqual(["gemini"]);
   });
 
   it("le pipeline enregistre qui a payé l'appel", async () => {

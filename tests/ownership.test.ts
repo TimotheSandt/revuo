@@ -5,7 +5,7 @@ import type { InstallationApi } from "../src/github/app.js";
 import { loadEnv } from "../src/config/env.js";
 import { ReviewService } from "../src/review/service.js";
 import { ReviewStore } from "../src/review/store.js";
-import { RepoSettingsStore } from "../src/review/settings.js";
+import { globalSettings, RepoSettingsStore } from "../src/review/settings.js";
 import { parseRepoForm } from "../src/web/repos.js";
 import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
@@ -66,7 +66,7 @@ describe("OwnershipStore (USR-02)", () => {
 describe("pipeline : propriétaire des revues (USR-02)", () => {
   function setup() {
     const db = openDb(":memory:");
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ALLOWED_AUTHORS: "alice" });
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey });
     const store = new ReviewStore(db);
     const ownership = new OwnershipStore(db);
     const api = {
@@ -86,6 +86,7 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
       providers: () => [{ id: "fake", complete }],
       getApi: async () => api as unknown as InstallationApi,
       botSlug: () => "revuo",
+      settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }),
     };
     const svc = new ReviewService(deps);
     return { db, env, svc, store, ownership, deps };
@@ -109,7 +110,7 @@ describe("pipeline : propriétaire des revues (USR-02)", () => {
   it("auteur retiré de la liste pendant l'attente dans la file : revue abandonnée", async () => {
     const t = setup();
     const repoSettings = new RepoSettingsStore(t.db, t.env);
-    const svc = new ReviewService({ ...t.deps, settings: (r) => repoSettings.effective(r) });
+    const svc = new ReviewService({ ...t.deps, settings: (r) => repoSettings.effective(r, { allowedAuthors: ["alice"] }) });
     await svc.reviewPull(4, "zed/r", 2, "pull_request:opened", false);
     expect(t.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()).toEqual({ n: 1 });
     // La liste du dépôt ne contient plus alice : sa PR encore en file n'est pas relue.

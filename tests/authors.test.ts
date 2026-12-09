@@ -12,14 +12,16 @@ import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
 function setup(over: Record<string, string> = {}) {
   const db = openDb(":memory:");
-  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", ALLOWED_AUTHORS: "timothe,ami", ...over });
+  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "timothe", ...over });
   const add = (login: string, role = "member") =>
     Number(db.prepare("INSERT INTO users (login, github_id, role, status) VALUES (?,?,?, 'active')").run(login, Math.floor(Math.random() * 1e9), role).lastInsertRowid);
-  return { db, env, add, authors: new AuthorStore(db, env) };
+  const authors = new AuthorStore(db, env);
+  authors.saveInstance(["timothe", "ami"]);
+  return { db, env, add, authors };
 }
 
 describe("AuthorStore (USR-05)", () => {
-  it("valeurs par défaut : instance et administrateurs = ALLOWED_AUTHORS, membre = son login", () => {
+  it("valeurs par défaut : instance et administrateurs = liste de l'instance, membre = son login", () => {
     const t = setup();
     const admin = t.add("timothe");
     const bob = t.add("bob");
@@ -31,8 +33,10 @@ describe("AuthorStore (USR-05)", () => {
     expect(t.authors.fallbackFor(bob)).toEqual(["bob"]);
     t.authors.save(bob, null);
     expect(t.authors.saved(bob)).toBeUndefined();
-    const sansEnv = setup({ ALLOWED_AUTHORS: "" });
-    expect(sansEnv.authors.defaultFor(sansEnv.add("timothe"))).toEqual(["timothe"]);
+    const vide = setup();
+    vide.authors.saveInstance(null);
+    expect(vide.authors.defaultFor(vide.add("timothe"))).toEqual(["timothe"]);
+    expect(vide.authors.defaultFor(null)).toEqual([]);
   });
 
   it("le pipeline applique les auteurs du propriétaire, puis la surcharge du dépôt", async () => {
@@ -79,7 +83,7 @@ describe("AuthorStore (USR-05)", () => {
 describe("page Dépôts : auteurs autorisés (USR-05)", () => {
   it("un membre règle ses auteurs par défaut, repris en indication sur ses dépôts", async () => {
     const listRepos = vi.fn(async () => [{ fullName: "bob/projet", private: false, installationId: 2 }]);
-    const t = makeApp({ ADMIN_LOGINS: "timothe", WEB_ALLOWED_LOGINS: "", SIGNUP_MODE: "open", ALLOWED_AUTHORS: "timothe" }, undefined, { listRepos });
+    const t = makeApp({ ADMIN_LOGINS: "timothe", WEB_ALLOWED_LOGINS: "", SIGNUP_MODE: "open" }, undefined, { listRepos });
     t.setUser({ login: "bob", id: 8 });
     const bob = new Browser(t.app);
     await enroll(bob, t.clock);
@@ -97,5 +101,22 @@ describe("page Dépôts : auteurs autorisés (USR-05)", () => {
     expect(edit.body).toContain('placeholder="bob, carol"');
     await bob.post("/app/repos/authors", { _csrf: csrf, allowed_authors: "" });
     expect(t.db.prepare("SELECT allowed_authors FROM users WHERE login='bob'").get()).toEqual({ allowed_authors: null });
+    // La liste de l'instance est réservée aux administrateurs.
+    expect(list.body).not.toContain("Auteurs autorisés de l'instance");
+    expect((await bob.post("/app/repos/instance-authors", { _csrf: csrf, allowed_authors: "bob" })).statusCode).toBe(403);
+  });
+
+  it("un administrateur règle la liste de l'instance (dépôts sans propriétaire)", async () => {
+    const t = makeApp({ ADMIN_LOGINS: "timothe", WEB_ALLOWED_LOGINS: "" }, undefined, { listRepos: async () => [] });
+    const admin = new Browser(t.app);
+    await enroll(admin, t.clock);
+    const list = await admin.get("/app/repos");
+    expect(list.body).toContain("Auteurs autorisés de l'instance");
+    const csrf = csrfOf(list.body);
+    expect((await admin.post("/app/repos/instance-authors", { _csrf: csrf, allowed_authors: "pas valide!" })).statusCode).toBe(400);
+    await admin.post("/app/repos/instance-authors", { _csrf: csrf, allowed_authors: "Timothe ami" });
+    expect(new AuthorStore(t.db, t.env).defaultFor(null)).toEqual(["timothe", "ami"]);
+    await admin.post("/app/repos/instance-authors", { _csrf: csrf, allowed_authors: "" });
+    expect(new AuthorStore(t.db, t.env).defaultFor(null)).toEqual([]);
   });
 });

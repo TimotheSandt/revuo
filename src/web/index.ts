@@ -8,6 +8,7 @@ import type { SecretStore } from "../db/index.js";
 import { type User, UserStore } from "../accounts/users.js";
 import { OwnershipStore } from "../accounts/ownership.js";
 import { Credentials } from "../accounts/credentials.js";
+import { ProviderOrderStore } from "../accounts/orders.js";
 import type { Scope } from "../review/store.js";
 import { CSS, esc, layout } from "./html.js";
 import { RateLimiter } from "./ratelimit.js";
@@ -50,6 +51,8 @@ export interface WebContext {
   ownership: OwnershipStore;
   /** Identifiants d'IA de l'instance et des comptes (USR-03). */
   credentials: Credentials;
+  /** Ordre de repli par défaut des fournisseurs, par compte et pour l'instance (remplace PROVIDER_ORDER). */
+  orders: ProviderOrderStore;
   /** Revues visibles : celles des dépôts du compte, tout pour un administrateur. */
   scopeOf: (req: FastifyRequest) => Scope | undefined;
   /** Le compte connecté peut-il voir et régler ce dépôt ? */
@@ -79,6 +82,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   const users = new UserStore(deps.db, deps.env);
   const ownership = new OwnershipStore(deps.db);
   const credentials = new Credentials(deps.db, deps.env, deps.secrets, now);
+  const orders = new ProviderOrderStore(deps.db, deps.env);
   const scopeOf = (req: FastifyRequest): Scope | undefined => {
     const u = (req as AuthedRequest).user;
     return u.role === "admin" ? undefined : { ownerId: u.id };
@@ -291,6 +295,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     users,
     ownership,
     credentials,
+    orders,
     scopeOf,
     canSeeRepo,
     authLimiter,

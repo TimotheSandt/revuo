@@ -5,20 +5,16 @@ import { loadEnv } from "../src/config/env.js";
 const base = { PUBLIC_URL: "https://revue.example.com", MASTER_KEY: randomBytes(32).toString("base64") };
 
 describe("loadEnv", () => {
-  it("applique les défauts et normalise les auteurs", () => {
-    const env = loadEnv({ ...base, ALLOWED_AUTHORS: " Alice, bob ,," });
+  it("applique les défauts et ignore les variables retirées (clés, ordre, auteurs : réglés sur le site)", () => {
+    const env = loadEnv({ ...base, ALLOWED_AUTHORS: " Alice, bob ,,", ANTHROPIC_API_KEY: "sk-x", PROVIDER_ORDER: "inconnu" });
     expect(env.PORT).toBe(3000);
-    expect(env.ALLOWED_AUTHORS).toEqual(["alice", "bob"]);
+    for (const k of ["ALLOWED_AUTHORS", "ANTHROPIC_API_KEY", "PROVIDER_ORDER"]) expect(env).not.toHaveProperty(k);
   });
   it("refuse une clé maître de mauvaise taille", () => {
     expect(() => loadEnv({ ...base, MASTER_KEY: "abc" })).toThrow(/MASTER_KEY/);
   });
   it("refuse une URL publique absente", () => {
     expect(() => loadEnv({ MASTER_KEY: base.MASTER_KEY })).toThrow(/PUBLIC_URL/);
-  });
-  it("refuse un identifiant de fournisseur inconnu dans PROVIDER_ORDER", () => {
-    expect(() => loadEnv({ ...base, PROVIDER_ORDER: "claude-api,mistrall" })).toThrow(/PROVIDER_ORDER.*identifiant inconnu/);
-    expect(loadEnv({ ...base, PROVIDER_ORDER: " gemini , ollama " }).PROVIDER_ORDER).toEqual(["gemini", "ollama"]);
   });
   it("refuse une URL de fournisseur local invalide", () => {
     expect(() => loadEnv({ ...base, OLLAMA_BASE_URL: "pas une url" })).toThrow(/OLLAMA_BASE_URL/);

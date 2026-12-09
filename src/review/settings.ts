@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Env } from "../config/env.js";
+import { PROVIDER_IDS } from "../providers/ids.js";
 
 export type PublishMode = "comment" | "request-changes";
 export type ReviewStrategy = "simple" | "agent";
@@ -29,16 +30,20 @@ export interface RepoOverrides {
   providerOrder: string[] | null;
 }
 
+/**
+ * Valeurs de `.env` pour un dépôt sans réglage propre. Auteurs et ordre des fournisseurs se règlent sur le site,
+ * par compte (`defaults` de `RepoSettingsStore.effective`) : sans eux, aucun auteur et l'ordre implicite (tous les fournisseurs).
+ */
 export function globalSettings(env: Env): RepoSettings {
   return {
     enabled: true,
-    allowedAuthors: env.ALLOWED_AUTHORS,
+    allowedAuthors: [],
     targetBranches: env.TARGET_BRANCHES,
     language: env.REVIEW_LANGUAGE,
     instructions: env.REVIEW_INSTRUCTIONS,
     publishMode: env.REVIEW_MODE,
     reviewStrategy: env.REVIEW_STRATEGY,
-    providerOrder: env.PROVIDER_ORDER,
+    providerOrder: [...PROVIDER_IDS],
   };
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { globalSettings } from "../src/review/settings.js";
 import { loadEnv } from "../src/config/env.js";
 import { openDb } from "../src/db/index.js";
 import type { InstallationApi } from "../src/github/app.js";
@@ -107,7 +108,7 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
 
 describe("les réponses aux mentions sont tracées sans gêner l'incrémental", () => {
   it("enregistre la question (coût) et garde la dernière revue comme base", async () => {
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ALLOWED_AUTHORS: "alice" });
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey });
     const db = openDb(":memory:");
     const store = new ReviewStore(db);
     let sha = "s1";
@@ -120,7 +121,7 @@ describe("les réponses aux mentions sont tracées sans gêner l'incrémental", 
     const complete = vi.fn(async (r: { system: string }) => ({
       text: r.system.includes("JSON") ? review : "Réponse.", model: "m", usage: { inputTokens: 5, outputTokens: 3, costUsd: 0.01 },
     }));
-    const svc = new ReviewService({ env, store, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, providers: () => [{ id: "p", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo" });
+    const svc = new ReviewService({ env, store, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, providers: () => [{ id: "p", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo", settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }) });
     const ev = { action: "opened", installation: { id: 1 }, repository: { full_name: "o/r" }, pull_request: { number: 1, draft: false, user: { login: "alice", type: "User" }, base: { ref: "main" }, head: { sha: "s1" } } };
     await svc.handle("pull_request", "d1", ev);
     sha = "s2";
@@ -138,7 +139,7 @@ describe("les réponses aux mentions sont tracées sans gêner l'incrémental", 
   });
 
   it("garde les jetons et le coût quand la publication GitHub échoue", async () => {
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ALLOWED_AUTHORS: "alice" });
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey });
     const store = new ReviewStore(openDb(":memory:"));
     const api = {
       getPull: vi.fn(async () => ({ number: 1, title: "T", body: "", draft: false, state: "open", user: { login: "alice", type: "User" }, base: { ref: "main" }, head: { sha: "s1", ref: "f" } })),
@@ -146,7 +147,7 @@ describe("les réponses aux mentions sont tracées sans gêner l'incrémental", 
       createReview: vi.fn(async () => { throw new Error("GitHub 500"); }), createIssueComment: vi.fn(async () => ({ id: 2 })), reactToComment: vi.fn(async () => undefined),
     };
     const complete = vi.fn(async () => ({ text: JSON.stringify({ summary: "S", verdict: "comment", findings: [] }), model: "m", usage: { inputTokens: 7, outputTokens: 2, costUsd: 0.05 } }));
-    const svc = new ReviewService({ env, store, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, providers: () => [{ id: "p", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo" });
+    const svc = new ReviewService({ env, store, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, providers: () => [{ id: "p", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo", settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }) });
     await expect(svc.reviewPull(1, "o/r", 1, "pull_request:opened", false)).rejects.toThrow("GitHub 500");
     expect(store.list({ limit: 1, offset: 0 }).rows[0]).toMatchObject({ status: "failed", provider: "p", inputTokens: 7, costUsd: 0.05 });
     expect(store.usage("provider")[0]).toMatchObject({ key: "p", failed: 1, cost: 0.05 });

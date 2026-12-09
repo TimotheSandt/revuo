@@ -65,7 +65,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
   const store = new RepoSettingsStore(deps.db, deps.env);
   const authors = new AuthorStore(deps.db, deps.env);
   /** Valeurs par défaut d'un compte (null = instance) : celles de l'environnement, auteurs du compte (USR-05). */
-  const defaultsFor = (ownerId: number | null) => ({ ...globalSettings(deps.env), allowedAuthors: authors.defaultFor(ownerId) });
+  const defaultsFor = (ownerId: number | null) => ({
+    ...globalSettings(deps.env),
+    allowedAuthors: authors.defaultFor(ownerId),
+    providerOrder: ctx.orders.defaultFor(ownerId),
+  });
   const ownerOf = (repo: string) => ctx.ownership.ownerOfRepo(repo) ?? null;
 
   /** Auteurs par défaut d'un compte sans liste enregistrée. */
@@ -79,6 +83,15 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     authors.save(r.user.id, list.length ? [...new Set(list)] : null);
     req.log.info({ login: r.user.login }, "auteurs autorisés par défaut enregistrés");
     return listPage(req, reply, `<p class="ok">Auteurs autorisés enregistrés.</p>`);
+  });
+
+  app.post("/app/repos/instance-authors", { preHandler: ctx.requireAdmin }, async (req, reply) => {
+    const raw = String((req.body as { allowed_authors?: unknown }).allowed_authors ?? "").toLowerCase();
+    const list = raw.split(/[\s,]+/).filter(Boolean);
+    if (list.length > 100 || list.some((a) => !LOGIN.test(a))) return listPage(req, reply, `<p class="error">Auteurs : logins GitHub invalides.</p>`, 400);
+    authors.saveInstance(list.length ? [...new Set(list)] : null);
+    req.log.info({ login: (req as AuthedRequest).user.login }, "auteurs autorisés de l'instance enregistrés");
+    return listPage(req, reply, `<p class="ok">Auteurs de l'instance enregistrés.</p>`);
   });
 
   app.get("/app/repos", { preHandler: ctx.requireAuth }, async (req, reply) => listPage(req, reply));
@@ -133,7 +146,15 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       `<form method="post" action="/app/repos/authors">${csrfField(csrf)}<label for="default_authors">Logins GitHub, séparés par des virgules ou des espaces (vide = valeur par défaut)</label>` +
       `<input id="default_authors" name="allowed_authors" size="60" value="${esc(mine?.join(", ") ?? "")}" placeholder="${esc(defaultsForEmpty(me.id).join(", "))}"> ` +
       `<button type="submit">Enregistrer</button></form></div>` +
-      `<div class="card"><h2>Valeurs globales</h2><p class="muted">Définies dans <code>.env</code>, utilisées quand un dépôt n'a pas de réglage propre.</p><table>` +
+      (me.role === "admin"
+        ? `<div class="card"><h2>Auteurs autorisés de l'instance</h2>` +
+          `<p>Pour les dépôts rattachés à aucun compte, et valeur par défaut des administrateurs sans liste propre. ` +
+          `Actuellement : <strong>${esc(authors.instanceList().join(", ")) || "aucun"}</strong>.</p>` +
+          `<form method="post" action="/app/repos/instance-authors">${csrfField(csrf)}<label for="instance_authors">Logins GitHub, séparés par des virgules ou des espaces (vide = aucun)</label>` +
+          `<input id="instance_authors" name="allowed_authors" size="60" value="${esc(authors.instanceList().join(", "))}"> ` +
+          `<button type="submit">Enregistrer</button></form></div>`
+        : "") +
+      `<div class="card"><h2>Valeurs globales</h2><p class="muted">Utilisées quand un dépôt n'a pas de réglage propre : <code>.env</code>, sauf l'ordre des fournisseurs (page Fournisseurs).</p><table>` +
       `<tr><th>Branches cibles</th><td>${esc(gs.targetBranches.join(", "))}</td></tr>` +
       `<tr><th>Langue</th><td>${esc(gs.language)}</td></tr>` +
       `<tr><th>Consignes</th><td>${gs.instructions ? `<pre>${esc(gs.instructions)}</pre>` : '<span class="muted">aucune</span>'}</td></tr>` +
@@ -214,7 +235,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     if (!overrides) return editPage(req, reply, repo, store.get(repo), `<p class="error">${errors.map(esc).join("<br>")}</p>`, 400, body);
     store.save(repo, overrides);
     req.log.info({ repo, login: (req as AuthedRequest).session.login }, "réglages du dépôt enregistrés");
-    const usable = ctx.credentials.providers(ownerOf(repo), store.effective(repo).providerOrder);
+    const usable = ctx.credentials.providers(ownerOf(repo), store.effective(repo, defaultsFor(ownerOf(repo))).providerOrder);
     const warn = usable.length
       ? ""
       : `<p class="error">Aucun fournisseur de cet ordre n'est configuré : les revues de ce dépôt échoueront.</p>`;

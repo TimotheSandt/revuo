@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { globalSettings } from "../src/review/settings.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadEnv } from "../src/config/env.js";
 import { openDb } from "../src/db/index.js";
@@ -20,7 +21,7 @@ const answer = JSON.stringify({
 });
 
 function setup(envOver: Record<string, string> = {}, providerText = answer) {
-  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ALLOWED_AUTHORS: "alice", ...envOver });
+  const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ...envOver });
   const store = new ReviewStore(openDb(":memory:"));
   const api = {
     getPull: vi.fn(async (_r: string, n: number) => ({ number: n, title: "T", body: "B", draft: false, state: "open", user: { login: "alice", type: "User" }, base: { ref: "main" }, head: { sha: "sha-" + n, ref: "feat" } })),
@@ -39,6 +40,7 @@ function setup(envOver: Record<string, string> = {}, providerText = answer) {
     providers: () => [provider],
     getApi: async () => api as unknown as InstallationApi,
     botSlug: () => "revuo",
+    settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }),
   });
   return { service, api, store, complete };
 }

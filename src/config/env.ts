@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { isProviderId, PROVIDER_IDS } from "../providers/ids.js";
 
 const price = z.coerce.number().nonnegative().optional();
 const urlOrUndefined = (v: string): URL | undefined => {
@@ -56,6 +55,10 @@ const logins = z
   .default("")
   .transform((v) => v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 
+/**
+ * Clés d'IA, ordre des fournisseurs et auteurs autorisés ne sont plus lus ici : ils se règlent sur le site
+ * (pages Fournisseurs et Dépôts). Les anciennes variables sont copiées en base au démarrage (src/config/legacy.ts).
+ */
 const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   /**
@@ -73,53 +76,36 @@ const schema = z.object({
   APP_NAME: z.string().min(1).max(34).default("Revuo"),
   // Jeton protégeant la page /setup (création de l'app GitHub). Absent = page désactivée.
   SETUP_TOKEN: z.string().min(16).optional(),
-  ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  // Jeton de `claude setup-token` (abonnement Claude)
-  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
   CLAUDE_PRICE_INPUT_PER_MTOK: z.coerce.number().nonnegative().optional(),
   CLAUDE_PRICE_OUTPUT_PER_MTOK: z.coerce.number().nonnegative().optional(),
   // Mistral (console.mistral.ai)
-  MISTRAL_API_KEY: z.string().min(1).optional(),
   MISTRAL_MODEL: z.string().min(1).default("mistral-large-latest"),
   MISTRAL_PRICE_INPUT_PER_MTOK: price,
   MISTRAL_PRICE_OUTPUT_PER_MTOK: price,
   // Google Gemini (aistudio.google.com, offre gratuite incluse)
-  GEMINI_API_KEY: z.string().min(1).optional(),
   GEMINI_MODEL: z.string().min(1).default("gemini-2.5-flash"),
   GEMINI_PRICE_INPUT_PER_MTOK: price,
   GEMINI_PRICE_OUTPUT_PER_MTOK: price,
   // OpenAI (platform.openai.com) : modèle obligatoire pour activer le fournisseur
-  OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_MODEL: z.string().min(1).optional(),
   OPENAI_PRICE_INPUT_PER_MTOK: price,
   OPENAI_PRICE_OUTPUT_PER_MTOK: price,
   // OpenRouter (openrouter.ai) : modèle obligatoire (ex. "mistralai/mistral-large"), coût lu dans la réponse
-  OPENROUTER_API_KEY: z.string().min(1).optional(),
   OPENROUTER_MODEL: z.string().min(1).optional(),
   OPENROUTER_PRICE_INPUT_PER_MTOK: price,
   OPENROUTER_PRICE_OUTPUT_PER_MTOK: price,
-  // Ollama : URL de l'API compatible OpenAI (ex. http://100.64.0.2:11434/v1 par Tailscale) et modèle
+  // Ollama : URL de l'API compatible OpenAI (ex. http://100.64.0.2:11434/v1 par Tailscale) et modèle ; clé facultative sur le site
   OLLAMA_BASE_URL: optUrl,
   OLLAMA_MODEL: z.string().min(1).optional(),
-  OLLAMA_API_KEY: z.string().min(1).optional(),
   // En-têtes ajoutés aux appels (JSON), ex. jeton de service Cloudflare Access (docs/TUNNELS.md)
   OLLAMA_EXTRA_HEADERS: headersJson,
-  // Autre API compatible OpenAI (vLLM, LM Studio, hébergeur tiers) : URL, modèle, clé facultative
+  // Autre API compatible OpenAI (vLLM, LM Studio, hébergeur tiers) : URL et modèle ; clé facultative sur le site
   OPENAI_COMPAT_BASE_URL: optUrl,
   OPENAI_COMPAT_MODEL: z.string().min(1).optional(),
-  OPENAI_COMPAT_API_KEY: z.string().min(1).optional(),
   OPENAI_COMPAT_EXTRA_HEADERS: headersJson,
   OPENAI_COMPAT_PRICE_INPUT_PER_MTOK: price,
   OPENAI_COMPAT_PRICE_OUTPUT_PER_MTOK: price,
-  // Ordre de repli des fournisseurs (identifiants de PROVIDER_IDS, séparés par des virgules)
-  PROVIDER_ORDER: z
-    .string()
-    .default("claude-subscription,claude-api")
-    .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean))
-    .refine((ids) => ids.every(isProviderId), {
-      message: `identifiant inconnu ; valeurs possibles : ${PROVIDER_IDS.join(", ")}`,
-    }),
   // Branches cibles relues ("*" = toutes), séparées par des virgules
   TARGET_BRANCHES: z
     .string()
@@ -132,11 +118,6 @@ const schema = z.object({
   // simple : diff + fichiers liés en un appel ; agent : le modèle explore le dépôt en lecture seule (Claude uniquement)
   REVIEW_STRATEGY: z.enum(["simple", "agent"]).default("simple"),
   REVIEW_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
-  // Auteurs de PR autorisés (logins GitHub, séparés par des virgules)
-  ALLOWED_AUTHORS: z
-    .string()
-    .default("")
-    .transform((v) => v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
   // Comptes GitHub toujours autorisés à se connecter au site (séparés par des virgules).
   // Sans ADMIN_LOGINS, ils sont administrateurs (comportement d'avant les comptes).
   WEB_ALLOWED_LOGINS: logins,
