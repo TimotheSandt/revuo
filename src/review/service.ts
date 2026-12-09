@@ -246,6 +246,7 @@ export class ReviewService {
       }
       this.d.store.recordUsage(reviewId, { provider: res.providerId, model: res.model, usage: res.usage, billing: res.billing });
       const out = parseReviewOutput(res.text);
+      if (out.dropped) this.d.log.warn({ repo, number, dropped: out.dropped }, "remarques du modèle inexploitables, écartées");
       const plan = planPublication(out, ctx.diff, {
         mode: s.publishMode,
         sha,
