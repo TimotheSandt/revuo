@@ -1,10 +1,11 @@
 # HTTPS automatique (Let's Encrypt) pour le domaine défini dans .env
 {$DOMAIN} {
 	encode zstd gzip
+	# Pas de Referrer-Policy ici : l'app pose « same-origin ». « no-referrer » fait envoyer « Origin: null »
+	# aux formulaires, et la vérification CSRF les refuse.
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
-		Referrer-Policy "no-referrer"
 		-Server
 	}
 	reverse_proxy app:3000

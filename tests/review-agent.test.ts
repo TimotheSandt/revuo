@@ -169,7 +169,7 @@ describe("ReviewService : mode agent par dépôt", () => {
   const out = JSON.stringify({ summary: "S", verdict: "comment", findings: [] });
   type AgentOut = { providerId: string; text: string; model: string; usage: { inputTokens: number; outputTokens: number; costUsd: number | null } };
   function setup(agentImpl?: (a: { signal?: AbortSignal }) => Promise<AgentOut>, envOver: Record<string, string> = {}) {
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), ALLOWED_AUTHORS: "alice", ...envOver });
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), ...envOver });
     const db = openDb(":memory:");
     const settings = new RepoSettingsStore(db, env);
     const store = new ReviewStore(db);
@@ -183,7 +183,7 @@ describe("ReviewService : mode agent par dépôt", () => {
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const svc = new ReviewService({
       env, store, log, providers: () => [{ id: "simple", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo",
-      settings: (r) => settings.effective(r), agent: () => (review ? { review } : undefined),
+      settings: (r) => settings.effective(r, { allowedAuthors: ["alice"] }), agent: () => (review ? { review } : undefined),
     });
     const ev = { action: "opened", installation: { id: 1 }, repository: { full_name: "o/r" }, pull_request: { number: 1, draft: false, user: { login: "alice", type: "User" }, base: { ref: "main" }, head: { sha: "s1" } } };
     const agentMode = () => settings.save("o/r", { ...parseRepoForm({ enabled: "on", review_strategy: "agent" }).overrides! });
@@ -255,13 +255,9 @@ describe("ReviewService : mode agent par dépôt", () => {
 });
 
 describe("agentCredentials : même ordre que les fournisseurs", () => {
-  const env = (o: Record<string, string>) => loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), ...o });
-  it("suit PROVIDER_ORDER, la clé du site remplaçant la variable du même type", () => {
-    const e = env({ CLAUDE_CODE_OAUTH_TOKEN: "env-tok", PROVIDER_ORDER: "claude-api,claude-subscription" });
-    expect(agentCredentials(e, { anthropicApiKey: "site-key" })).toEqual({ apiKey: "site-key" });
-    expect(agentCredentials(e, {})).toEqual({ oauthToken: "env-tok" });
-    const d = env({ CLAUDE_CODE_OAUTH_TOKEN: "env-tok" });
-    expect(agentCredentials(d, { anthropicApiKey: "site-key", claudeOauthToken: "site-tok" })).toEqual({ oauthToken: "site-tok" });
-    expect(agentCredentials(env({}), {})).toBeUndefined();
+  it("suit l'ordre donné, avec les identifiants du site seulement", () => {
+    expect(agentCredentials({ anthropicApiKey: "site-key", claudeOauthToken: "site-tok" }, ["claude-api", "claude-subscription"])).toEqual({ apiKey: "site-key", model: undefined });
+    expect(agentCredentials({ claudeOauthToken: "site-tok" }, ["claude-api", "claude-subscription"])).toEqual({ oauthToken: "site-tok", model: undefined });
+    expect(agentCredentials({}, ["claude-api", "claude-subscription"])).toBeUndefined();
   });
 });

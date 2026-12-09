@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildManifest } from "../src/github/manifest.js";
 import { Browser, csrfOf, enroll, makeApp, oauthLogin, PUBLIC_URL, secretOf, SoftAuthenticator, totpNow, wrongCode } from "./web-helpers.js";
@@ -95,6 +96,51 @@ describe("sessions, CSRF, limitation de débit, en-têtes (WEB-02)", () => {
     void secret;
   });
 
+  it("télécharge les codes de secours en fichier, seulement des codes inutilisés du compte", async () => {
+    const { app, clock } = makeApp();
+    const b = new Browser(app);
+    const { codes, response } = await enroll(b, clock);
+    expect(codes).toHaveLength(10);
+    expect(response.body).toContain('action="/app/security/backup-codes/download"');
+    const csrf = csrfOf(response.body);
+    const r = await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: codes.join(" ") });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-disposition"]).toBe('attachment; filename="revuo-codes-secours.txt"');
+    expect(String(r.headers["content-type"])).toMatch(/^text\/plain/);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    for (const c of codes) expect(r.body).toContain(c);
+    // Texte arbitraire, code inventé ou sans jeton CSRF : refusé.
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: "<script>x</script>" })).statusCode).toBe(400);
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: `${codes[0]} aaaa-bbbb-cccc-dddd` })).statusCode).toBe(400);
+    expect((await b.post("/app/security/backup-codes/download", { codes: codes.join(" ") })).statusCode).toBe(403);
+    // Un code consommé ne peut plus être téléchargé.
+    const security = await b.get("/app/security");
+    const regen = await b.post("/app/security/backup-codes", { _csrf: csrfOf(security.body) });
+    expect(regen.body).toContain('action="/app/security/backup-codes/download"');
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: codes.join(" ") })).statusCode).toBe(400);
+  });
+
+  it("explique le refus quand un proxy masque l'origine (Origin: null)", async () => {
+    const { app, clock } = makeApp();
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/security")).body);
+    const r = await b.post("/app/security/backup-codes", { _csrf: csrf }, { origin: "null" });
+    expect(r.statusCode).toBe(403);
+    expect(r.body).toContain("Referrer-Policy: no-referrer");
+  });
+
+  it("pose Referrer-Policy same-origin, et aucun exemple de proxy ne la remplace par no-referrer", async () => {
+    const { app } = makeApp();
+    const r = await new Browser(app).get("/login");
+    expect(r.headers["referrer-policy"]).toBe("same-origin");
+    // Avec no-referrer, le navigateur envoie « Origin: null » sur les formulaires et la vérification CSRF échoue.
+    for (const f of ["deploy/Caddyfile", "deploy/nginx/revuo.conf", "deploy/nginx/revuo-cloudflare.conf"]) {
+      const active = readFileSync(f, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+      expect(active, f).not.toMatch(/referrer-policy/i);
+    }
+  });
+
   it("la déconnexion détruit la session", async () => {
     const { app, clock } = makeApp();
     const b = new Browser(app);
@@ -133,6 +179,20 @@ describe("sessions, CSRF, limitation de débit, en-têtes (WEB-02)", () => {
     expect(codes[20]).toBe(429);
     // Autre client réel : budget distinct.
     expect((await b.get("/auth/github", { "x-forwarded-for": "10.0.0.1, 198.51.100.2" })).statusCode).toBe(302);
+  });
+
+  it("derrière nginx sur l'hôte (passerelle Docker) : adresse du visiteur lue dans X-Forwarded-For ; ignorée d'une source publique", async () => {
+    const { app } = makeApp();
+    const hit = (remoteAddress: string, xff: string) =>
+      app.inject({ method: "GET", url: "/auth/github", remoteAddress, headers: { "x-forwarded-for": xff } }).then((r) => r.statusCode);
+    const codes: number[] = [];
+    for (let i = 0; i < 21; i++) codes.push(await hit("172.18.0.1", "203.0.113.50"));
+    expect(codes[20]).toBe(429);
+    expect(await hit("172.18.0.1", "198.51.100.60")).toBe(302); // autre visiteur, budget distinct
+    // Source publique (proxy non déclaré, ex. Cloudflare sans TRUST_PROXY) : l'en-tête n'est pas cru, l'adresse de la source compte.
+    const pub: number[] = [];
+    for (let i = 0; i < 21; i++) pub.push(await hit("104.16.0.1", `198.51.100.${i}`));
+    expect(pub[20]).toBe(429);
   });
 
   it("un départ accepté n'est pas bloqué à son retour (budgets distincts)", async () => {

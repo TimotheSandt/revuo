@@ -7,9 +7,12 @@ Revuo tourne sur un VPS ; votre carte graphique est chez vous, derrière une box
 | Principe | Réseau privé chiffré (WireGuard) entre le VPS et votre machine | Votre machine ouvre une connexion sortante vers Cloudflare, qui publie un nom de domaine |
 | Exposition | Rien sur Internet | Une URL publique, à protéger par Cloudflare Access |
 | Prérequis | Compte Tailscale gratuit | Domaine géré par Cloudflare, compte gratuit |
-| Variables Revuo | `OLLAMA_BASE_URL=http://100.x.y.z:11434/v1` | `OLLAMA_BASE_URL=https://ollama.example.com/v1` + `OLLAMA_EXTRA_HEADERS` |
+| Qui peut l'utiliser | L'administrateur du serveur seulement (adresse privée : `OLLAMA_BASE_URL` dans `.env`) | Tout compte (URL publique saisie sur le site, page **Fournisseurs**) ou l'administrateur dans `.env` |
+| Réglage Revuo | `OLLAMA_BASE_URL=http://100.x.y.z:11434/v1` dans `.env` | Page **Fournisseurs** : URL `https://ollama.example.com/v1` et en-têtes Access ; ou `OLLAMA_BASE_URL` + `OLLAMA_EXTRA_HEADERS` dans `.env` |
 
-Tout ce qui suit vaut aussi pour vLLM (port 8000 par défaut) avec `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL`, `OPENAI_COMPAT_API_KEY` et `OPENAI_COMPAT_EXTRA_HEADERS` ; dans ce cas, l'identifiant à mettre dans l'ordre est `openai-compatible` (ex. `PROVIDER_ORDER=openai-compatible,claude-api`), pas `ollama`.
+Un membre qui veut brancher sa propre machine passe par l'option B (ou toute autre exposition publique en HTTPS protégée par un jeton : Tailscale Funnel, ngrok, reverse proxy sur son serveur) : une URL saisie sur le site doit être publique, les adresses Tailscale (100.64.0.0/10) et privées y sont refusées.
+
+Tout ce qui suit vaut aussi pour vLLM (port 8000 par défaut) avec `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL` et `OPENAI_COMPAT_EXTRA_HEADERS` (ou les champs du fournisseur « Autre API compatible OpenAI » sur le site) ; dans ce cas, l'identifiant à mettre dans l'ordre est `openai-compatible`, pas `ollama`.
 
 Les revues passent par Internet en clair seulement si vous le voulez : les deux options chiffrent le trajet. Elles transportent le code de vos PR : la machine qui fait tourner le modèle le voit.
 
@@ -28,7 +31,7 @@ Les revues passent par Internet en clair seulement si vous le voulez : les deux 
    Windows ou macOS : variables d'environnement utilisateur `OLLAMA_CONTEXT_LENGTH` et `OLLAMA_HOST`, puis redémarrer Ollama.
 3. Vérifiez en local : `curl http://localhost:11434/v1/models` liste le modèle.
 
-vLLM : lancez-le avec une clé lue dans l'environnement, pour qu'elle n'apparaisse ni dans la liste des processus ni dans l'historique du shell, et mettez la même clé dans `OPENAI_COMPAT_API_KEY` :
+vLLM : lancez-le avec une clé lue dans l'environnement, pour qu'elle n'apparaisse ni dans la liste des processus ni dans l'historique du shell, et enregistrez la même clé sur le site (page **Fournisseurs**, « Autre API compatible OpenAI ») :
 ```bash
 read -rs VLLM_API_KEY && export VLLM_API_KEY   # saisie masquée ; vLLM lit cette variable
 vllm serve <modèle> --max-model-len 32768 --host 127.0.0.1 --port 8000
@@ -73,9 +76,8 @@ Pour l'option A (Tailscale), remplacez `--host 127.0.0.1` par l'adresse Tailscal
    ```env
    OLLAMA_BASE_URL=http://100.x.y.z:11434/v1
    OLLAMA_MODEL=qwen2.5-coder:14b
-   PROVIDER_ORDER=ollama,claude-api
    ```
-   Utilisez l'adresse IP, pas le nom MagicDNS : le conteneur ne passe pas forcément par le résolveur de Tailscale. Le trafic du conteneur sort par le VPS, qui le route vers Tailscale : en général aucun réglage Docker n'est nécessaire. Exception : si le filtrage avec état de Tailscale est actif sur le VPS, le VPS joint Ollama mais pas le conteneur (voir Dépannage).
+   Puis, sur le site, page **Fournisseurs**, mettez `ollama` dans l'ordre de repli (ex. `ollama claude-api`). Utilisez l'adresse IP, pas le nom MagicDNS : le conteneur ne passe pas forcément par le résolveur de Tailscale. Le trafic du conteneur sort par le VPS, qui le route vers Tailscale : en général aucun réglage Docker n'est nécessaire. Exception : si le filtrage avec état de Tailscale est actif sur le VPS, le VPS joint Ollama mais pas le conteneur (voir Dépannage).
 6. `cd deploy && docker compose up -d`, puis vérifiez depuis le conteneur :
    ```bash
    docker compose exec app node -e "fetch(process.env.OLLAMA_BASE_URL + '/models').then(r => r.text()).then(console.log)"
@@ -98,21 +100,16 @@ Protégez l'URL **avant** de la publier : sinon Ollama est accessible à tous en
    printf 'CF-Access-Client-Id: <id>\nCF-Access-Client-Secret: %s\n' "$CF_SECRET" | curl -H @- https://ollama.example.com/v1/models
    unset CF_SECRET
    ```
-6. **Dans `deploy/.env` du VPS** (même `<id>`, complet, que dans le `curl` ci-dessus) :
-   ```env
-   OLLAMA_BASE_URL=https://ollama.example.com/v1
-   OLLAMA_MODEL=qwen2.5-coder:14b
-   OLLAMA_EXTRA_HEADERS={"CF-Access-Client-Id":"<id>","CF-Access-Client-Secret":"<secret>"}
-   PROVIDER_ORDER=ollama,claude-api
-   ```
-   `OLLAMA_EXTRA_HEADERS` est un objet JSON sur une ligne ; ces valeurs sont des secrets (fichier `.env` en `chmod 600`, jamais dans le dépôt).
-7. Appliquez la configuration : le conteneur ne relit `.env` qu'à sa création.
-   ```bash
-   cd deploy && docker compose up -d   # recrée le conteneur app avec la nouvelle configuration
-   ```
+6. **Sur le site**, page **Fournisseurs**, carte Ollama (même `<id>`, complet, que dans le `curl` ci-dessus) :
+   - URL : `https://ollama.example.com/v1` ;
+   - en-têtes : `{"CF-Access-Client-Id":"<id>","CF-Access-Client-Secret":"<secret>"}` (objet JSON sur une ligne, chiffré en base, jamais réaffiché) ;
+   - modèle : `qwen2.5-coder:14b` ;
+   - ordre de repli : `ollama claude-api` par exemple.
+
+   L'administrateur peut aussi le régler dans `deploy/.env` (`OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_EXTRA_HEADERS`, fichier en `chmod 600`), puis `cd deploy && docker compose up -d` : le conteneur ne relit `.env` qu'à sa création.
 
 ## Repli quand la machine locale est éteinte
-Une revue appelée pendant que votre machine dort échoue sur `ollama` (« injoignable », ou HTTP 502/530 avec Cloudflare) et passe au fournisseur suivant de l'ordre. Mettez donc toujours un fournisseur distant derrière (`PROVIDER_ORDER=ollama,claude-api`, ou par dépôt sur la page **Dépôts**). Le délai de revue `REVIEW_TIMEOUT_MS` (5 min par défaut) couvre aussi un modèle local lent : s'il est dépassé, la revue échoue sans repli.
+Une revue appelée pendant que votre machine dort échoue sur `ollama` (« injoignable », ou HTTP 502/530 avec Cloudflare) et passe au fournisseur suivant de l'ordre. Mettez donc toujours un fournisseur distant derrière (ordre `ollama claude-api` sur la page **Fournisseurs**, ou par dépôt sur la page **Dépôts**). Le délai de revue `REVIEW_TIMEOUT_MS` (5 min par défaut) couvre aussi un modèle local lent : s'il est dépassé, la revue échoue sans repli.
 
 ## Dépannage
 | Symptôme | Cause probable |
@@ -121,5 +118,7 @@ Une revue appelée pendant que votre machine dort échoue sur `ollama` (« injoi
 | Le VPS joint Ollama (`curl http://100.x.y.z:11434/v1/models`) mais pas le conteneur | Filtrage avec état de Tailscale sur le VPS : `sudo iptables -L -v` (chaîne `ts-forward`, paquets rejetés depuis le réseau Docker), `tailscale netcheck` pour le routage. Désactivez-le avec `sudo tailscale set --stateful-filtering=false`, en gardant les règles d'accès restrictives de l'étape 4 |
 | `HTTP 403` avec Cloudflare | Jeton de service absent, faux, ou non inclus dans la politique de l'application Access |
 | `HTTP 530` ou `502` avec Cloudflare | Tunnel arrêté (`cloudflared` ne tourne plus) ou Ollama arrêté |
-| `HTTP 404 … model … not found` | `OLLAMA_MODEL` ne correspond à aucun modèle de `ollama list` |
+| `HTTP 404 … model … not found` | Le modèle (page **Fournisseurs** ou `OLLAMA_MODEL`) ne correspond à aucun modèle de `ollama list` |
+| `[ollama] injoignable (EADDRNOTPUBLIC)` | URL saisie sur le site qui pointe vers une adresse privée, locale ou Tailscale : refusée par sécurité. Exposez le serveur publiquement en HTTPS (option B) ou demandez à l'administrateur de le mettre dans `.env` |
+| `HTTP 301/302/307` avec une URL du site | Les redirections ne sont pas suivies : saisissez l'URL finale (souvent `https://` au lieu de `http://`, ou `/v1` manquant) |
 | Revue publiée mais hors sujet ou JSON refusé | Contexte trop court (prompt tronqué) ou modèle trop petit : augmentez `OLLAMA_CONTEXT_LENGTH`, essayez un modèle plus grand |

@@ -77,9 +77,14 @@ export function registerMfa(app: FastifyInstance, ctx: WebContext): MfaStore {
 
   const qr = (uri: string) => QRCode.toString(uri, { type: "svg", margin: 2, width: 220 });
 
-  const backupCodesPage = (codes: string[]) =>
+  // Le serveur ne garde que les empreintes des codes : le fichier est fabriqué à partir des codes renvoyés par la page,
+  // acceptés seulement s'ils sont tous des codes inutilisés du compte connecté.
+  const backupCodesPage = (codes: string[], csrf: string) =>
     `<div class="card"><p><strong>Codes de secours</strong> : chacun ne sert qu'une fois, si vous perdez l'application TOTP et vos passkeys. ` +
-    `Notez-les maintenant, ils ne seront plus affichés.</p><pre>${codes.map(esc).join("\n")}</pre></div>`;
+    `Notez-les ou téléchargez-les maintenant, ils ne seront plus affichés.</p><pre>${codes.map(esc).join("\n")}</pre>` +
+    `<form method="post" action="/app/security/backup-codes/download">${csrfField(csrf)}` +
+    `<input type="hidden" name="codes" value="${esc(codes.join(" "))}">` +
+    `<button type="submit" class="secondary">Télécharger (revuo-codes-secours.txt)</button></form></div>`;
 
   // ---------- Connexion : second facteur ----------
 
@@ -253,7 +258,7 @@ export function registerMfa(app: FastifyInstance, ctx: WebContext): MfaStore {
     const { codes, session: s2 } = done;
     authed(req).session = s2;
     req.log.info({ login: session.login }, "TOTP activé");
-    return render(reply, "Second facteur activé", `<p class="ok">L'application TOTP est activée.</p>${backupCodesPage(codes)}<p><a href="/app">Continuer</a></p>`, req);
+    return render(reply, "Second facteur activé", `<p class="ok">L'application TOTP est activée.</p>${backupCodesPage(codes, s2.csrf)}<p><a href="/app">Continuer</a></p>`, req);
   });
 
   // ---------- Page Sécurité ----------
@@ -299,7 +304,27 @@ export function registerMfa(app: FastifyInstance, ctx: WebContext): MfaStore {
     const codes = store.tx(() => (sessions.alive(r.sessionId) ? store.regenerateBackupCodes(r.session.login) : undefined));
     if (!codes) return reply.redirect("/login");
     req.log.info({ login: r.session.login }, "codes de secours régénérés");
-    return securityPage(req, reply, backupCodesPage(codes));
+    return securityPage(req, reply, backupCodesPage(codes, r.session.csrf));
+  });
+
+  app.post("/app/security/backup-codes/download", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const { session } = authed(req);
+    const raw = (req.body as Record<string, unknown> | undefined)?.codes;
+    const codes = typeof raw === "string" ? raw.split(/\s+/).filter(Boolean) : [];
+    // Que des codes valides et inutilisés de ce compte : la route ne renvoie jamais un texte choisi par la requête.
+    if (codes.length === 0 || codes.length > 10 || !codes.every((c) => store.isUnusedBackupCode(session.login, c))) {
+      return reply.code(400).type("text/plain").send("Codes de secours introuvables ou déjà utilisés : générez-en de nouveaux sur la page Sécurité.");
+    }
+    const text =
+      `${deps.env.APP_NAME} : codes de secours de ${session.login} (${new URL(deps.env.PUBLIC_URL).host})\n` +
+      `Créés le ${new Date().toISOString().slice(0, 10)}. Chaque code ne sert qu'une fois. Gardez ce fichier hors ligne.\n\n` +
+      codes.join("\n") +
+      "\n";
+    return reply
+      .header("content-disposition", 'attachment; filename="revuo-codes-secours.txt"')
+      .header("cache-control", "no-store")
+      .type("text/plain; charset=utf-8")
+      .send(text);
   });
 
   app.post("/app/security/passkeys/delete", { preHandler: ctx.requireAuth }, async (req, reply) => {

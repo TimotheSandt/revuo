@@ -1,0 +1,15 @@
+# Variante sans Caddy, derrière un reverse proxy déjà installé sur le serveur (nginx, Apache, Traefik…).
+# Lancer depuis ce dossier : docker compose -f docker-compose.nginx.yml up -d --build
+# L'app n'écoute que sur 127.0.0.1:3000 ; le proxy de l'hôte la publie en HTTPS (exemple : nginx/revuo.conf).
+# Même nom de projet et même volume que docker-compose.yml : on peut passer d'une variante à l'autre sans perdre la base.
+name: deploy
+services:
+  app:
+    extends:
+      file: docker-compose.yml
+      service: app
+    ports:
+      - "127.0.0.1:${REVUO_PORT:-3000}:3000"
+
+volumes:
+  revuo-data:

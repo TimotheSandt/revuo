@@ -62,6 +62,14 @@ export class MfaStore {
     return Number(r.changes) > 0;
   }
 
+  /** true si le code appartient à ce compte et n'a pas servi (sans le consommer). */
+  isUnusedBackupCode(login: string, code: string): boolean {
+    return (
+      this.db.prepare("SELECT 1 FROM mfa_backup_codes WHERE login = ? AND code_hash = ? AND used_at IS NULL").get(login, sha(normalizeCode(code))) !==
+      undefined
+    );
+  }
+
   remainingBackupCodes(login: string): number {
     const row = this.db.prepare("SELECT COUNT(*) AS n FROM mfa_backup_codes WHERE login = ? AND used_at IS NULL").get(login) as { n: number };
     return Number(row.n);

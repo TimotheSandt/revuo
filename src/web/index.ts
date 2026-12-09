@@ -8,6 +8,8 @@ import type { SecretStore } from "../db/index.js";
 import { type User, UserStore } from "../accounts/users.js";
 import { OwnershipStore } from "../accounts/ownership.js";
 import { Credentials } from "../accounts/credentials.js";
+import { ProviderOrderStore } from "../accounts/orders.js";
+import { RepoModeStore } from "../accounts/repo-mode.js";
 import type { Scope } from "../review/store.js";
 import { CSS, esc, layout } from "./html.js";
 import { RateLimiter } from "./ratelimit.js";
@@ -50,6 +52,10 @@ export interface WebContext {
   ownership: OwnershipStore;
   /** Identifiants d'IA de l'instance et des comptes (USR-03). */
   credentials: Credentials;
+  /** Ordre de repli par défaut des fournisseurs, par compte et pour l'instance (remplace PROVIDER_ORDER). */
+  orders: ProviderOrderStore;
+  /** « Tous les dépôts » par compte et pour l'instance (REP-01). */
+  repoModes: RepoModeStore;
   /** Revues visibles : celles des dépôts du compte, tout pour un administrateur. */
   scopeOf: (req: FastifyRequest) => Scope | undefined;
   /** Le compte connecté peut-il voir et régler ce dépôt ? */
@@ -79,6 +85,8 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   const users = new UserStore(deps.db, deps.env);
   const ownership = new OwnershipStore(deps.db);
   const credentials = new Credentials(deps.db, deps.env, deps.secrets, now);
+  const orders = new ProviderOrderStore(deps.db, deps.env);
+  const repoModes = new RepoModeStore(deps.db, deps.env);
   const scopeOf = (req: FastifyRequest): Scope | undefined => {
     const u = (req as AuthedRequest).user;
     return u.role === "admin" ? undefined : { ownerId: u.id };
@@ -141,11 +149,26 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     return token !== "" && safeEqual(token, session.csrf);
   };
 
+  /** Réponse au refus CSRF. « Origin: null » vient presque toujours d'un proxy qui ajoute « Referrer-Policy: no-referrer ». */
+  const refuseCsrf = (req: FastifyRequest, reply: FastifyReply) => {
+    if (req.headers.origin === "null") {
+      req.log.warn("requête refusée : Origin null, un proxy ajoute sans doute Referrer-Policy: no-referrer");
+      return reply
+        .code(403)
+        .type("text/plain")
+        .send(
+          "Jeton CSRF invalide : le navigateur a masqué l'origine de la requête (Origin: null). " +
+            "Un proxy ajoute probablement l'en-tête « Referrer-Policy: no-referrer » : retirez-le, Revuo pose déjà « same-origin ».",
+        );
+    }
+    return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+  };
+
   const guard = (needMfa: boolean, needAdmin = false) => async (req: FastifyRequest, reply: FastifyReply) => {
     const s = sessionOf(req);
     if (!s) return reply.redirect("/login");
     if (needMfa && !s.session.mfaOk) return reply.redirect("/login/2fa");
-    if (!checkCsrf(req, s.session)) return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+    if (!checkCsrf(req, s.session)) return refuseCsrf(req, reply);
     (req as AuthedRequest).session = s.session;
     (req as AuthedRequest).sessionId = s.id;
     (req as AuthedRequest).user = s.user;
@@ -155,7 +178,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   const render: WebContext["render"] = (reply, title, body, req, opts = {}) => {
     const s = req ? (req as Partial<AuthedRequest>).session : undefined;
     const u = req ? (req as Partial<AuthedRequest>).user : undefined;
-    const user = s?.mfaOk ? { login: s.login, csrf: s.csrf, admin: u?.role === "admin" } : undefined;
+    const user = s?.mfaOk ? { login: s.login, csrf: s.csrf, admin: u?.role === "admin", path: req?.url.split("?")[0] } : undefined;
     return reply.code(opts.status ?? 200).type("text/html; charset=utf-8").send(layout(title, body, user, opts));
   };
 
@@ -187,7 +210,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
         : "";
     const body = !ready
       ? `<p>L'app GitHub n'est pas encore créée : ouvrez <code>/setup</code> (voir la doc d'installation).</p>`
-      : `${notice}<p>${intro}</p><p><a href="/auth/github"><button type="button">Se connecter avec GitHub</button></a></p>`;
+      : `${notice}<p>${intro}</p><p><a class="button" href="/auth/github">Se connecter avec GitHub</a></p>`;
     return render(reply, "Connexion", body);
   });
 
@@ -278,7 +301,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   app.post("/logout", async (req, reply) => {
     const s = sessionOf(req);
     if (s) {
-      if (!checkCsrf(req, s.session)) return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+      if (!checkCsrf(req, s.session)) return refuseCsrf(req, reply);
       sessions.destroy(s.id);
     }
     void reply.clearCookie(SESSION_COOKIE, { path: "/" });
@@ -291,6 +314,8 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     users,
     ownership,
     credentials,
+    orders,
+    repoModes,
     scopeOf,
     canSeeRepo,
     authLimiter,

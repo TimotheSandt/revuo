@@ -9,10 +9,8 @@
 - Licence : MIT retenue (fichier `LICENSE`).
 - Le flux manifeste (`/setup`) et l'API GitHub n'ont été testés qu'avec un faux `fetch` : jamais contre github.com (à faire lors du premier déploiement).
 - PRV-02/03 jamais appelés pour de vrai (pas de clé ni de jeton ici) : seuls des faux `fetch` et `query` sont testés. Le nom de modèle par défaut `claude-sonnet-5-5` et la forme exacte du message `result` du Agent SDK sont à confirmer au premier essai réel.
-- Clés des fournisseurs lues dans l'environnement du serveur (M1) ; stockage chiffré en base et saisie via le site prévus en M2 (WEB-09).
 - Pipeline jamais exécuté contre un vrai GitHub ni un vrai modèle : test de bout en bout à faire au premier déploiement (checklist dans la doc d'installation).
 - Mention dans un fil de commentaire de ligne : la réponse est postée en commentaire de PR, pas dans le fil.
-- Réglages de revue (mode, langue, consignes, branches) globaux via variables d'environnement en M1 ; par dépôt en M2 (WEB-05/06).
 - Prompt de revue non évalué sur des PR réelles : qualité et ton à ajuster après les premiers essais.
 - `deploy/backup.sh` non exécuté (nécessite `docker compose up`, donc un `.env` réel) ; restauration décrite mais jamais jouée.
 - M2 : connexion OAuth (`/auth/github/callback`) testée avec un faux `fetch` seulement : à essayer contre github.com au premier déploiement. Une app créée avant M2 doit recevoir la Callback URL à la main (doc d'installation, étape 8).
@@ -31,7 +29,6 @@
 - M3 : Mistral, Gemini, OpenAI, OpenRouter, Ollama et vLLM testés avec un faux `fetch` seulement. À vérifier au premier essai réel : format exact des réponses, coût OpenRouter (`usage.cost`), comportement de Gemini quand `maxOutputTokens` est atteint pendant le raisonnement, refus éventuel de `max_tokens` par certains serveurs compatibles.
 - M3 : modèles par défaut `mistral-large-latest` et `gemini-2.5-flash` à confirmer le jour du déploiement (les noms changent) ; OpenAI et OpenRouter n'ont pas de défaut, le modèle est obligatoire.
 - M3 : qualité des revues avec des modèles autres que Claude non évaluée ; le prompt et le format JSON n'ont été mis au point qu'avec Claude. Un modèle local à contexte court tronque le prompt sans erreur (réglage `num_ctx` documenté).
-- M3 : modèles et URL des fournisseurs lus seulement dans `.env` (pas de saisie sur le site) : une URL saisie sur le site permettrait de faire appeler au serveur une adresse interne arbitraire.
 - M3 : `docs/TUNNELS.md` jamais suivie de bout en bout (ni Tailscale ni Cloudflare Tunnel ici). Points à confirmer : routage du conteneur vers une adresse Tailscale sans réglage Docker, réécriture de l'en-tête `Host` nécessaire pour Ollama derrière Cloudflare, libellés de la console Zero Trust.
 - Publication GitHub dont la réponse arrive après le délai (`src/github/app.ts`) : la revue est marquée en échec et une redistribution peut publier une seconde revue sur le même commit. Réconciliation (vérifier qu'une revue du bot existe pour ce commit avant de republier) à faire ; signalé par CodeRabbit sur la PR #29.
 - M4 : un dépôt est rattaché à son installation par le nom de son propriétaire GitHub (l'app n'est installée qu'une fois par compte ou organisation). Les revues antérieures au jalon 4 n'ont pas de propriétaire : seuls les administrateurs les voient.
@@ -40,3 +37,10 @@
 - M4 : une limite est vérifiée et réservée avant chaque appel (les appels en cours comptent dans le nombre ; avec une limite de coût, un seul appel à la fois par jeu d'identifiants), pas pendant : le dernier appel du mois peut dépasser la limite de coût du montant d'une revue. Un appel sans coût renvoyé ne compte que dans le nombre ; le SDK de l'abonnement Claude renvoie un coût estimé, compté comme tel. Les réservations sont en mémoire : une seule instance du service est prise en charge.
 - M4 : un administrateur qui partage les identifiants de l'instance avec un membre partage ses clés, pas l'accès aux serveurs locaux (Ollama, API compatible).
 - M4 : un partage porte sur tous les identifiants du compte qui partage (pas de choix par fournisseur) ; l'ordre des partages reçus est celui de leur création.
+- USR-06 : URL de serveur de modèles saisie sur le site jamais essayée contre un vrai Ollama exposé (Cloudflare Tunnel, Funnel, ngrok) ; `publicFetch` vérifié contre api.github.com et un nom résolu vers 127.0.0.1 seulement. Un proxy HTTP sortant (`HTTPS_PROXY`) n'est pas pris en charge par `publicFetch`.
+- USR-06 : la protection SSRF repose sur la résolution DNS du conteneur ; une adresse publique d'un autre service du même hébergeur reste joignable (c'est voulu : elle est publique).
+- USR-06 : modèle choisi sur le site non validé auprès du fournisseur à l'enregistrement : un nom faux n'apparaît qu'à la revue (erreur HTTP 404, repli sur le suivant).
+- PRV-10 : seul le premier fournisseur d'un type (identifiant = type) peut utiliser l'URL interne de `.env` (`OLLAMA_BASE_URL`, `OPENAI_COMPAT_BASE_URL`) ; les suivants exigent une URL publique. Les coûts et l'historique affichent l'identifiant (`ollama-2`), pas le nom libre.
+- PRV-09 : modèles suggérés (`src/providers/catalog.ts`) relevés le 2026-12-09 dans les docs des fournisseurs, sources parfois contradictoires (Gemini, OpenAI, OpenRouter) ; ils vieilliront. Le bouton « Récupérer la liste des modèles du fournisseur » donne la liste réelle mais n'a été testé qu'avec un faux `fetch`, jamais contre les vraies API. L'abonnement Claude n'expose pas de liste.
+- REP-01 : en mode manuel, un dépôt « ajouté » est un dépôt qui a une ligne de réglages : un dépôt réglé pendant que « Tous les dépôts » était activé reste dans la liste quand on le désactive.
+- WEB-10 : interface vérifiée par captures (Chrome headless, thème clair) ; thème sombre et lecteurs d'écran non essayés.

@@ -142,6 +142,16 @@ const MIGRATIONS: Migration[] = [
    CREATE INDEX idx_reviews_share ON reviews(share_id)`,
   // USR-05 : auteurs autorisés par défaut pour les dépôts du compte (tableau JSON de logins), NULL = valeur par défaut.
   `ALTER TABLE users ADD COLUMN allowed_authors TEXT`,
+  // Réglages de l'instance sur le site (auteurs des dépôts sans propriétaire, ordre des fournisseurs), qui remplacent
+  // ALLOWED_AUTHORS et PROVIDER_ORDER de .env ; ordre par défaut propre à un compte membre (NULL = ordre implicite).
+  `CREATE TABLE instance_settings (
+     name TEXT PRIMARY KEY,
+     value TEXT NOT NULL,
+     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   ALTER TABLE users ADD COLUMN provider_order TEXT`,
+  // REP-01 : « Tous les dépôts » du compte (1 = tout dépôt installé est relu, 0 = seulement ceux ajoutés à la main).
+  `ALTER TABLE users ADD COLUMN all_repos INTEGER NOT NULL DEFAULT 1`,
 ];
 
 /**

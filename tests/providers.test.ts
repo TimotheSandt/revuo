@@ -79,13 +79,17 @@ describe("repli entre fournisseurs", () => {
 describe("buildProviders", () => {
   const base = { PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64") };
   it("respecte l'ordre et ignore les fournisseurs sans identifiants", () => {
-    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", PROVIDER_ORDER: "claude-api,claude-subscription,mistral" });
-    expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api", "claude-subscription"]);
-    expect(buildProviders(loadEnv({ ...base, ANTHROPIC_API_KEY: "k" })).map((p) => p.id)).toEqual(["claude-api"]);
-    expect(buildProviders(loadEnv(base))).toEqual([]);
-    // Un identifiant hérité d'Object n'appelle rien (ordre passé directement, PROVIDER_ORDER le refuse déjà).
-    expect(buildProviders(env, {}, ["constructor", "__proto__", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
-    expect(() => loadEnv({ ...base, PROVIDER_ORDER: "constructor" })).toThrow(/PROVIDER_ORDER/);
+    const env = loadEnv(base);
+    const keys = { anthropicApiKey: "k", claudeOauthToken: "t" };
+    expect(buildProviders(env, keys, ["claude-api", "claude-subscription", "mistral"]).map((p) => p.id)).toEqual(["claude-api", "claude-subscription"]);
+    expect(buildProviders(env, { anthropicApiKey: "k" }, ["claude-subscription", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
+    expect(buildProviders(env, {}, ["claude-api"])).toEqual([]);
+    // Un identifiant hérité d'Object n'appelle rien.
+    expect(buildProviders(env, keys, ["constructor", "__proto__", "claude-api"]).map((p) => p.id)).toEqual(["claude-api"]);
+  });
+  it("aucune clé n'est lue dans l'environnement", () => {
+    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", MISTRAL_API_KEY: "m" });
+    expect(buildProviders(env, {}, ["claude-api", "claude-subscription", "mistral"])).toEqual([]);
   });
 });
 
@@ -183,44 +187,62 @@ describe("buildProviders : nouveaux fournisseurs", () => {
   const base = { PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64") };
 
   it("active chaque fournisseur seulement quand clé, modèle et URL requis sont là", () => {
-    const order = "mistral,gemini,openai,openrouter,ollama,openai-compatible";
-    const partial = loadEnv({ ...base, PROVIDER_ORDER: order, OPENAI_API_KEY: "k", OPENROUTER_API_KEY: "k", OLLAMA_MODEL: "q", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1" });
-    expect(buildProviders(partial)).toEqual([]);
+    const order = ["mistral", "gemini", "openai", "openrouter", "ollama", "openai-compatible"];
+    const partial = loadEnv({ ...base, OLLAMA_MODEL: "q", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1" });
+    expect(buildProviders(partial, { openaiApiKey: "k", openrouterApiKey: "k" }, order)).toEqual([]);
     const full = loadEnv({
-      ...base, PROVIDER_ORDER: order,
-      MISTRAL_API_KEY: "k", GEMINI_API_KEY: "k", OPENAI_API_KEY: "k", OPENAI_MODEL: "gpt", OPENROUTER_API_KEY: "k", OPENROUTER_MODEL: "a/b",
+      ...base, OPENAI_MODEL: "gpt", OPENROUTER_MODEL: "a/b",
       OLLAMA_BASE_URL: "http://gpu:11434/v1", OLLAMA_MODEL: "q", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1", OPENAI_COMPAT_MODEL: "m",
     });
-    expect(buildProviders(full).map((p) => p.id)).toEqual(order.split(","));
+    const keys = { mistralApiKey: "k", geminiApiKey: "k", openaiApiKey: "k", openrouterApiKey: "k" };
+    expect(buildProviders(full, keys, order).map((p) => p.id)).toEqual(order);
+    // Modèles choisis sur le site : OpenAI et OpenRouter s'activent sans variable de modèle.
+    const models = { openai: "gpt-x", openrouter: "a/b", ollama: "q", "openai-compatible": "m" };
+    expect(buildProviders(loadEnv({ ...base, OLLAMA_BASE_URL: "http://gpu:11434/v1", OPENAI_COMPAT_BASE_URL: "http://vllm:8000/v1" }), { ...keys, models }, order).map((p) => p.id)).toEqual(order);
   });
 
-  it("une clé saisie sur le site active le fournisseur et prime sur l'environnement", async () => {
+  it("une clé saisie sur le site active le fournisseur ; le modèle du site remplace celui de .env", async () => {
     const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
     vi.stubGlobal("fetch", f);
     try {
-      const env = loadEnv({ ...base, PROVIDER_ORDER: "mistral", MISTRAL_API_KEY: "env-key" });
-      const [p] = buildProviders(env, { mistralApiKey: "site-key" });
+      const env = loadEnv(base);
+      const [p] = buildProviders(env, { mistralApiKey: "site-key" }, ["mistral"]);
       await p!.complete(req);
       expect(sent(f).headers.authorization).toBe("Bearer site-key");
       expect(sent(f).body.model).toBe("mistral-large-latest");
+      f.mockClear();
+      await buildProviders(env, { mistralApiKey: "site-key", models: { mistral: "mistral-small-latest" } }, ["mistral"])[0]!.complete(req);
+      expect(sent(f).body.model).toBe("mistral-small-latest");
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it("l'ordre explicite remplace PROVIDER_ORDER", () => {
-    const env = loadEnv({ ...base, ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "g" });
-    expect(buildProviders(env).map((p) => p.id)).toEqual(["claude-api"]);
-    expect(buildProviders(env, {}, ["gemini", "claude-api"]).map((p) => p.id)).toEqual(["gemini", "claude-api"]);
+  it("URL saisie sur le site : remplace celle de .env, jointe par publicFetch (jamais le fetch ordinaire)", async () => {
+    const f = mockFetch({ choices: [{ message: { content: "ok" } }] });
+    vi.stubGlobal("fetch", f);
+    try {
+      const env = loadEnv({ ...base, OLLAMA_BASE_URL: "http://10.0.0.2:11434/v1", OLLAMA_MODEL: "qwen" });
+      const viaEnv = buildProviders(env, {}, ["ollama"])[0]!;
+      await viaEnv.complete(req);
+      expect(f).toHaveBeenCalledTimes(1);
+      f.mockClear();
+      // Adresse privée saisie sur le site : refusée avant toute connexion, comme une erreur réseau.
+      const viaSite = buildProviders(env, { urls: { ollama: "https://192.168.1.5/v1" } }, ["ollama"])[0]!;
+      await expect(viaSite.complete(req)).rejects.toThrow(/injoignable \(EADDRNOTPUBLIC\)/);
+      expect(f).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
 describe("agentCredentials suit l'ordre du dépôt (PRV-08)", () => {
   it("premier fournisseur Claude de l'ordre donné", () => {
-    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t" });
-    expect(agentCredentials(env)).toEqual({ oauthToken: "t" });
-    expect(agentCredentials(env, {}, ["gemini", "claude-api", "claude-subscription"])).toEqual({ apiKey: "k" });
-    expect(agentCredentials(env, {}, ["gemini"])).toBeUndefined();
+    const keys = { anthropicApiKey: "k", claudeOauthToken: "t", models: { "claude-api": "claude-x" } };
+    expect(agentCredentials(keys, ["claude-subscription", "claude-api"])).toEqual({ oauthToken: "t", model: undefined });
+    expect(agentCredentials(keys, ["gemini", "claude-api", "claude-subscription"])).toEqual({ apiKey: "k", model: "claude-x" });
+    expect(agentCredentials(keys, ["gemini"])).toBeUndefined();
   });
 });
 
@@ -230,11 +252,11 @@ describe("en-têtes supplémentaires des fournisseurs locaux (DOC-02)", () => {
     vi.stubGlobal("fetch", f);
     try {
       const env = loadEnv({
-        PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), PROVIDER_ORDER: "ollama",
+        PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"),
         OLLAMA_BASE_URL: "https://ollama.example.com/v1", OLLAMA_MODEL: "qwen",
         OLLAMA_EXTRA_HEADERS: '{"CF-Access-Client-Id":"id","CF-Access-Client-Secret":"secret"}',
       });
-      await buildProviders(env)[0]!.complete(req);
+      await buildProviders(env, {}, ["ollama"])[0]!.complete(req);
       expect(sent(f).headers).toMatchObject({ "cf-access-client-id": "id", "cf-access-client-secret": "secret", "content-type": "application/json" });
     } finally {
       vi.unstubAllGlobals();
@@ -248,7 +270,7 @@ describe("OpenRouter : en-tête X-Title", () => {
     vi.stubGlobal("fetch", f);
     try {
       const mk = (APP_NAME: string) =>
-        buildProviders(loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), APP_NAME, PROVIDER_ORDER: "openrouter", OPENROUTER_API_KEY: "k", OPENROUTER_MODEL: "a/b" }))[0]!;
+        buildProviders(loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: randomBytes(32).toString("base64"), APP_NAME, OPENROUTER_MODEL: "a/b" }), { openrouterApiKey: "k" }, ["openrouter"])[0]!;
       await mk("Revuo").complete(req);
       expect(sent(f).headers["x-title"]).toBe("Revuo");
       f.mockClear();

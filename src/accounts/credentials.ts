@@ -1,22 +1,32 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Env } from "../config/env.js";
 import type { SecretStore } from "../db/index.js";
-import { envAccounts } from "./users.js";
+import { usesInstance } from "./instance.js";
 import { ProviderError } from "../providers/types.js";
-import { agentCredentials, buildProviders, KNOWN_PROVIDERS, type Billing, type Provider, type ProviderKeys } from "../providers/index.js";
+import { agentCredentials, buildProviders, isProviderId, KNOWN_PROVIDERS, type Billing, type Provider, type ProviderId, type ProviderKeys } from "../providers/index.js";
+import { implicitOrder, instanceType } from "./provider-instances.js";
 import { ShareStore, withinLimits } from "./shares.js";
 
 /**
  * Jeu d'identifiants d'IA utilisable pour une revue. `keyOwnerId` null = identifiants de l'instance
- * (`.env` et clés saisies par un administrateur) ; `shareId` non null = identifiants partagés par un autre compte (USR-04).
+ * (clés saisies par un administrateur, serveurs locaux de `.env`) ; `shareId` non null = identifiants partagés par un autre compte (USR-04).
  */
 export interface CredentialSet {
   keyOwnerId: number | null;
   shareId: number | null;
   env: Env;
   keys: ProviderKeys;
+  /** Fournisseurs de ce jeu (PRV-10), chacun avec ses seuls réglages ; les types non enregistrés y figurent aussi (réglages de `.env`). */
+  instances: ProviderInstance[];
   /** Limite mensuelle qui s'applique à ce jeu (null : aucune, dépôts de l'instance). */
   quota?: { kind: "self"; userId: number } | { kind: "share"; shareId: number } | null;
+}
+
+/** Fournisseur d'un jeu : identifiant propre au compte, type, et réglages de ce seul fournisseur (rangés sous son type). */
+export interface ProviderInstance {
+  id: string;
+  type: ProviderId;
+  keys: ProviderKeys;
 }
 
 /** Fournisseur prêt à l'emploi, avec le jeu d'identifiants qui le paie (attribution des coûts et limites). */
@@ -24,25 +34,61 @@ export interface SourcedProvider extends Provider {
   readonly source: CredentialSet;
 }
 
-/** Clés de l'instance saisies sur le site (WEB-09) ; elles priment sur `.env`. */
-export const instanceSecretName = (providerId: string) => `provider_key:${providerId}`;
-/** Clés propres à un compte (USR-03). */
-export const userSecretName = (userId: number, providerId: string) => `user:${userId}:provider_key:${providerId}`;
-
 /**
- * Environnement vu par un compte membre : aucune clé de `.env`, et pas de serveur local de l'instance
- * (Ollama, API compatible) qui s'utiliserait sans clé. Les modèles par défaut restent ceux de `.env`.
+ * Réglages d'un fournisseur saisis sur le site, tous chiffrés en base : clé, modèle, URL et en-têtes (Ollama, API compatible),
+ * et nom libre donné à l'ajout (affichage seulement).
  */
-export function memberEnv(env: Env): Env {
-  const e: Record<string, unknown> = { ...env };
+export type ProviderItem = "key" | "model" | "url" | "headers" | "name" | "type";
+
+/** Tous les réglages d'un fournisseur, pour le retirer d'un coup. */
+export const PROVIDER_ITEMS: readonly ProviderItem[] = ["key", "model", "url", "headers", "name", "type"];
+
+const itemPart = (item: ProviderItem) => (item === "key" ? "provider_key" : `provider_${item}`);
+/** Réglages de l'instance saisis par un administrateur (WEB-09). */
+export const instanceSecretName = (providerId: string, item: ProviderItem = "key") => `${itemPart(item)}:${providerId}`;
+/** Réglages propres à un compte (USR-03). */
+export const userSecretName = (userId: number, providerId: string, item: ProviderItem = "key") => `user:${userId}:${itemPart(item)}:${providerId}`;
+
+/** Lit tous les réglages de fournisseurs d'une portée (instance ou compte). */
+export function providerKeysFrom(secrets: SecretStore, name: (providerId: string, item: ProviderItem) => string): ProviderKeys {
+  const keys: ProviderKeys = { models: {}, urls: {}, headers: {} };
   for (const p of KNOWN_PROVIDERS) {
-    e[p.envVar] = undefined;
-    if ("urlVar" in p) e[p.urlVar] = undefined;
+    const k = secrets.get(name(p.id, "key"));
+    if (k) keys[p.key] = k;
+    const m = secrets.get(name(p.id, "model"));
+    if (m) keys.models![p.id] = m;
+    if ("urlVar" in p) {
+      const u = secrets.get(name(p.id, "url"));
+      if (u) keys.urls![p.id] = u;
+      const h = secrets.get(name(p.id, "headers"));
+      if (h) keys.headers![p.id] = JSON.parse(h) as Record<string, string>;
+    }
   }
-  return e as Env;
+  for (const k of ["models", "urls", "headers"] as const) if (!Object.keys(keys[k]!).length) delete keys[k];
+  return keys;
 }
 
-/** Environnement de l'instance sans ses serveurs locaux (Ollama, API compatible) : partagé à un membre, il garde les clés. */
+/** Réglages d'un seul fournisseur `id`, rangés sous son type (forme attendue par `buildProviders`). */
+export function instanceKeysFrom(secrets: SecretStore, name: (providerId: string, item: ProviderItem) => string, id: string, type: ProviderId): ProviderKeys {
+  const p = KNOWN_PROVIDERS.find((k) => k.id === type)!;
+  const keys: ProviderKeys = {};
+  const k = secrets.get(name(id, "key"));
+  if (k) keys[p.key] = k;
+  const m = secrets.get(name(id, "model"));
+  if (m) keys.models = { [type]: m };
+  if ("urlVar" in p) {
+    const u = secrets.get(name(id, "url"));
+    if (u) keys.urls = { [type]: u };
+    const h = secrets.get(name(id, "headers"));
+    if (h) keys.headers = { [type]: JSON.parse(h) as Record<string, string> };
+  }
+  return keys;
+}
+
+/**
+ * Environnement de l'instance sans ses serveurs locaux (Ollama, API compatible), qui s'utiliseraient sans clé :
+ * celui d'un compte membre, et celui des identifiants de l'instance partagés à un membre. Les modèles restent ceux de `.env`.
+ */
 export function withoutLocalServers(env: Env): Env {
   const e: Record<string, unknown> = { ...env };
   for (const p of KNOWN_PROVIDERS) if ("urlVar" in p) e[p.urlVar] = undefined;
@@ -64,21 +110,12 @@ export class Credentials {
     this.shares = new ShareStore(db, now);
   }
 
-  private keysFrom(name: (providerId: string) => string): ProviderKeys {
-    const keys: ProviderKeys = {};
-    for (const p of KNOWN_PROVIDERS) {
-      const v = this.secrets.get(name(p.id));
-      if (v) keys[p.key] = v;
-    }
-    return keys;
-  }
-
   instanceKeys(): ProviderKeys {
-    return this.keysFrom(instanceSecretName);
+    return providerKeysFrom(this.secrets, instanceSecretName);
   }
 
   userKeys(userId: number): ProviderKeys {
-    return this.keysFrom((id) => userSecretName(userId, id));
+    return providerKeysFrom(this.secrets, (id, item) => userSecretName(userId, id, item));
   }
 
   /**
@@ -86,17 +123,49 @@ export class Credentials {
    * un compte inconnu ou absent (installation non rattachée) aussi.
    */
   usesInstance(userId: number | null): boolean {
-    if (userId === null) return true;
-    const r = this.db.prepare("SELECT login, role FROM users WHERE id = ?").get(userId) as { login: string; role: string } | undefined;
-    if (!r) return true;
-    return (envAccounts(this.env).get(r.login) ?? r.role) === "admin";
+    return usesInstance(this.db, this.env, userId);
   }
 
   /** Jeu d'identifiants propre au compte (ou à l'instance pour un administrateur). */
   ownSet(userId: number | null): CredentialSet {
     return this.usesInstance(userId)
-      ? { keyOwnerId: null, shareId: null, env: this.env, keys: this.instanceKeys() }
-      : { keyOwnerId: userId, shareId: null, env: memberEnv(this.env), keys: this.userKeys(userId!) };
+      ? { keyOwnerId: null, shareId: null, env: this.env, keys: this.instanceKeys(), instances: this.instances(null) }
+      : { keyOwnerId: userId, shareId: null, env: withoutLocalServers(this.env), keys: this.userKeys(userId!), instances: this.instances(userId!) };
+  }
+
+  /** Fournisseurs d'une portée (null = instance), dans l'ordre implicite : types connus, puis fournisseurs supplémentaires. */
+  instances(scope: number | null): ProviderInstance[] {
+    const name = (id: string, item: ProviderItem) => (scope === null ? instanceSecretName(id, item) : userSecretName(scope, id, item));
+    return implicitOrder(this.db, scope).flatMap((id) => {
+      const type = instanceType(this.secrets, (x) => name(x, "type"), id);
+      return type ? [{ id, type, keys: instanceKeysFrom(this.secrets, name, id, type) }] : [];
+    });
+  }
+
+  /**
+   * Fournisseurs d'un jeu dans l'ordre `order`. Dans ses propres identifiants, une entrée désigne un fournisseur par son
+   * identifiant. Dans un partage reçu, les identifiants sont ceux d'un autre compte et ne veulent rien dire : une entrée
+   * désigne alors tous les fournisseurs de ce partage du même type que le fournisseur cité (`types`).
+   */
+  private resolve(set: CredentialSet, order: readonly string[], types: ReadonlyMap<string, ProviderId>): ProviderInstance[] {
+    const out: ProviderInstance[] = [];
+    for (const entry of order) {
+      const type = types.get(entry) ?? (isProviderId(entry) ? entry : undefined);
+      const found = set.shareId === null ? set.instances.filter((i) => i.id === entry) : type ? set.instances.filter((i) => i.type === type) : [];
+      for (const i of found) if (!out.includes(i)) out.push(i);
+    }
+    return out;
+  }
+
+  /** Types des fournisseurs du compte, pour lire son ordre dans les jeux partagés. */
+  private typesOf(userId: number | null): Map<string, ProviderId> {
+    return new Map(this.ownSet(userId).instances.map((i) => [i.id, i.type]));
+  }
+
+  /** Construit un fournisseur ; un fournisseur supplémentaire n'utilise jamais l'URL interne de `.env`. */
+  private build(set: CredentialSet, i: ProviderInstance): Provider | undefined {
+    const [p] = buildProviders(i.id === i.type ? set.env : withoutLocalServers(set.env), i.keys, [i.type]);
+    return p && { id: i.id, complete: (req) => p.complete(req) };
   }
 
   /**
@@ -163,8 +232,12 @@ export class Credentials {
 
   /** Fournisseurs utilisables pour un compte, jeu par jeu, chacun dans l'ordre `order`. */
   providers(userId: number | null, order: readonly string[]): SourcedProvider[] {
+    const types = this.typesOf(userId);
     return this.setsFor(userId).flatMap((set) =>
-      buildProviders(set.env, set.keys, order).map(
+      this.resolve(set, order, types)
+        .map((i) => this.build(set, i))
+        .filter((p): p is Provider => p !== undefined)
+        .map(
         (p): SourcedProvider => ({
           id: p.id,
           complete: (req) => this.guarded(set, p.id, () => p.complete(req)),
@@ -180,8 +253,11 @@ export class Credentials {
     userId: number | null,
     order: readonly string[],
   ): { creds: NonNullable<ReturnType<typeof agentCredentials>>; source: CredentialSet; billing: Billing } | undefined {
+    const types = this.typesOf(userId);
     for (const set of this.setsFor(userId)) {
-      const creds = agentCredentials(set.env, set.keys, order);
+      // Premier fournisseur Claude de l'ordre, avec ses seuls réglages (PRV-10).
+      const claude = this.resolve(set, order, types).find((i) => agentCredentials(i.keys, [i.type]));
+      const creds = claude && agentCredentials(claude.keys, [claude.type]);
       if (creds) return { creds, source: set, billing: { keyOwnerId: set.keyOwnerId, shareId: set.shareId } };
     }
     return undefined;

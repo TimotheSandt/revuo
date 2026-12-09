@@ -1,8 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Env } from "../config/env.js";
+import { PROVIDER_IDS } from "../providers/ids.js";
 
 export type PublishMode = "comment" | "request-changes";
 export type ReviewStrategy = "simple" | "agent";
+
+/** Dans l'ordre d'un dépôt, `*` = la suite de l'ordre par défaut du compte (fournisseurs pas encore cités), PRV-10. */
+export const REST_OF_DEFAULT = "*";
+
+/** Remplace `*` par les fournisseurs de `fallback` absents de `order`. */
+export function expandOrder(order: string[], fallback: readonly string[]): string[] {
+  const i = order.indexOf(REST_OF_DEFAULT);
+  if (i < 0) return order;
+  const rest = fallback.filter((id) => !order.includes(id));
+  return [...order.slice(0, i), ...rest, ...order.slice(i + 1)];
+}
 
 /** Réglages effectifs d'un dépôt : surcharges du site, sinon valeurs globales de l'environnement. */
 export interface RepoSettings {
@@ -29,16 +41,20 @@ export interface RepoOverrides {
   providerOrder: string[] | null;
 }
 
+/**
+ * Valeurs de `.env` pour un dépôt sans réglage propre. Auteurs et ordre des fournisseurs se règlent sur le site,
+ * par compte (`defaults` de `RepoSettingsStore.effective`) : sans eux, aucun auteur et l'ordre implicite (tous les fournisseurs).
+ */
 export function globalSettings(env: Env): RepoSettings {
   return {
     enabled: true,
-    allowedAuthors: env.ALLOWED_AUTHORS,
+    allowedAuthors: [],
     targetBranches: env.TARGET_BRANCHES,
     language: env.REVIEW_LANGUAGE,
     instructions: env.REVIEW_INSTRUCTIONS,
     publishMode: env.REVIEW_MODE,
     reviewStrategy: env.REVIEW_STRATEGY,
-    providerOrder: env.PROVIDER_ORDER,
+    providerOrder: [...PROVIDER_IDS],
   };
 }
 
@@ -116,7 +132,7 @@ export class RepoSettingsStore {
       instructions: o.instructions ?? g.instructions,
       publishMode: o.publishMode ?? g.publishMode,
       reviewStrategy: o.reviewStrategy ?? g.reviewStrategy,
-      providerOrder: o.providerOrder ?? g.providerOrder,
+      providerOrder: o.providerOrder ? expandOrder(o.providerOrder, g.providerOrder) : g.providerOrder,
     };
   }
 }

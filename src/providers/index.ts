@@ -4,13 +4,14 @@ import { AnthropicApiProvider } from "./anthropic-api.js";
 import { ClaudeSubscriptionProvider } from "./claude-subscription.js";
 import { GeminiProvider } from "./gemini.js";
 import { OpenAiCompatibleProvider } from "./openai-compatible.js";
+import { publicFetch } from "./public-fetch.js";
 import type { Provider } from "./types.js";
 
 export type { Billing, Provider, CompleteRequest, CompleteResult, Usage } from "./types.js";
 export { completeWithFallback } from "./fallback.js";
 export { PROVIDER_IDS, isProviderId, type ProviderId } from "./ids.js";
 
-/** Identifiants des fournisseurs, saisis sur le site (prioritaires) ou lus dans l'environnement. */
+/** Identifiants des fournisseurs, saisis sur le site (chiffrés en base). */
 export interface ProviderKeys {
   anthropicApiKey?: string;
   claudeOauthToken?: string;
@@ -20,26 +21,38 @@ export interface ProviderKeys {
   openrouterApiKey?: string;
   ollamaApiKey?: string;
   openaiCompatApiKey?: string;
+  /** Modèle choisi sur le site, par identifiant de fournisseur ; à défaut, celui de `.env`. */
+  models?: Partial<Record<string, string>>;
+  /**
+   * URL saisie sur le site pour Ollama ou une API compatible : remplace celle de `.env`, n'est jointe que si elle est
+   * publique et en HTTPS (`publicFetch`), avec ses propres en-têtes (`headers`).
+   */
+  urls?: Partial<Record<string, string>>;
+  headers?: Partial<Record<string, Record<string, string>>>;
 }
 
+/** Fournisseurs dont l'URL peut être saisie sur le site par chaque compte. */
+export const URL_PROVIDERS = ["ollama", "openai-compatible"] as const;
+
 /**
- * Fournisseurs à clé : identifiant, libellé, variable d'environnement de repli, et pour ceux qui en ont besoin
- * la variable du modèle et de l'URL (lues seulement dans l'environnement). `keyOptional` : serveur local sans clé.
+ * Fournisseurs à clé : identifiant, libellé, ancienne variable de la clé dans `.env` (copiée en base au démarrage,
+ * src/config/legacy.ts), et pour ceux qui en ont besoin la variable du modèle et de l'URL (lues seulement dans
+ * l'environnement : une URL saisie sur le site ferait appeler au serveur une adresse arbitraire). `keyOptional` : serveur local sans clé.
  */
 export const KNOWN_PROVIDERS = [
-  { id: "claude-subscription", label: "Claude (abonnement, jeton `claude setup-token`)", key: "claudeOauthToken", envVar: "CLAUDE_CODE_OAUTH_TOKEN" },
-  { id: "claude-api", label: "Claude (clé API Anthropic)", key: "anthropicApiKey", envVar: "ANTHROPIC_API_KEY" },
-  { id: "mistral", label: "Mistral", key: "mistralApiKey", envVar: "MISTRAL_API_KEY", modelVar: "MISTRAL_MODEL" },
-  { id: "gemini", label: "Google Gemini", key: "geminiApiKey", envVar: "GEMINI_API_KEY", modelVar: "GEMINI_MODEL" },
-  { id: "openai", label: "OpenAI", key: "openaiApiKey", envVar: "OPENAI_API_KEY", modelVar: "OPENAI_MODEL" },
-  { id: "openrouter", label: "OpenRouter", key: "openrouterApiKey", envVar: "OPENROUTER_API_KEY", modelVar: "OPENROUTER_MODEL" },
-  { id: "ollama", label: "Ollama", key: "ollamaApiKey", envVar: "OLLAMA_API_KEY", modelVar: "OLLAMA_MODEL", urlVar: "OLLAMA_BASE_URL", keyOptional: true },
-  { id: "openai-compatible", label: "Autre API compatible OpenAI (vLLM, LM Studio…)", key: "openaiCompatApiKey", envVar: "OPENAI_COMPAT_API_KEY", modelVar: "OPENAI_COMPAT_MODEL", urlVar: "OPENAI_COMPAT_BASE_URL", keyOptional: true },
+  { id: "claude-subscription", label: "Claude (abonnement, jeton `claude setup-token`)", key: "claudeOauthToken", legacyEnvVar: "CLAUDE_CODE_OAUTH_TOKEN", modelVar: "CLAUDE_MODEL" },
+  { id: "claude-api", label: "Claude (clé API Anthropic)", key: "anthropicApiKey", legacyEnvVar: "ANTHROPIC_API_KEY", modelVar: "CLAUDE_MODEL" },
+  { id: "mistral", label: "Mistral", key: "mistralApiKey", legacyEnvVar: "MISTRAL_API_KEY", modelVar: "MISTRAL_MODEL" },
+  { id: "gemini", label: "Google Gemini", key: "geminiApiKey", legacyEnvVar: "GEMINI_API_KEY", modelVar: "GEMINI_MODEL" },
+  { id: "openai", label: "OpenAI", key: "openaiApiKey", legacyEnvVar: "OPENAI_API_KEY", modelVar: "OPENAI_MODEL" },
+  { id: "openrouter", label: "OpenRouter", key: "openrouterApiKey", legacyEnvVar: "OPENROUTER_API_KEY", modelVar: "OPENROUTER_MODEL" },
+  { id: "ollama", label: "Ollama", key: "ollamaApiKey", legacyEnvVar: "OLLAMA_API_KEY", modelVar: "OLLAMA_MODEL", urlVar: "OLLAMA_BASE_URL", keyOptional: true },
+  { id: "openai-compatible", label: "Autre API compatible OpenAI (vLLM, LM Studio…)", key: "openaiCompatApiKey", legacyEnvVar: "OPENAI_COMPAT_API_KEY", modelVar: "OPENAI_COMPAT_MODEL", urlVar: "OPENAI_COMPAT_BASE_URL", keyOptional: true },
 ] as const satisfies readonly {
   id: string;
   label: string;
   key: keyof ProviderKeys;
-  envVar: keyof Env;
+  legacyEnvVar: string;
   modelVar?: keyof Env;
   urlVar?: keyof Env;
   keyOptional?: boolean;
@@ -49,21 +62,18 @@ const priceOf = (input: number | undefined, output: number | undefined) =>
   input !== undefined && output !== undefined ? { input, output } : undefined;
 
 /**
- * Identifiant Claude du mode agent : le premier fournisseur Claude de l'ordre donné (PROVIDER_ORDER par défaut) qui a un identifiant
- * (clé du site, sinon variable d'environnement), comme pour le mode simple.
+ * Identifiant Claude du mode agent : le premier fournisseur Claude de l'ordre donné qui a un identifiant, comme pour le mode simple,
+ * avec le modèle choisi sur le site pour ce fournisseur (à défaut, `CLAUDE_MODEL`).
  */
 export function agentCredentials(
-  env: Env,
-  keys: ProviderKeys = {},
-  order: readonly string[] = env.PROVIDER_ORDER,
-): { oauthToken: string } | { apiKey: string } | undefined {
+  keys: ProviderKeys,
+  order: readonly string[],
+): ({ oauthToken: string } | { apiKey: string }) & { model?: string } | undefined {
   for (const id of order) {
     if (id === "claude-subscription") {
-      const oauthToken = keys.claudeOauthToken ?? env.CLAUDE_CODE_OAUTH_TOKEN;
-      if (oauthToken) return { oauthToken };
+      if (keys.claudeOauthToken) return { oauthToken: keys.claudeOauthToken, model: keys.models?.[id] };
     } else if (id === "claude-api") {
-      const apiKey = keys.anthropicApiKey ?? env.ANTHROPIC_API_KEY;
-      if (apiKey) return { apiKey };
+      if (keys.anthropicApiKey) return { apiKey: keys.anthropicApiKey, model: keys.models?.[id] };
     }
   }
   return undefined;
@@ -71,21 +81,38 @@ export function agentCredentials(
 
 /**
  * Construit les fournisseurs dont les identifiants (et le modèle, l'URL s'il en faut) sont présents,
- * dans l'ordre `order` (par défaut PROVIDER_ORDER). Un identifiant inconnu ou incomplet est ignoré.
+ * dans l'ordre `order`. Un identifiant inconnu ou incomplet est ignoré.
  */
-export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonly string[] = env.PROVIDER_ORDER): Provider[] {
-  const apiKey = keys.anthropicApiKey ?? env.ANTHROPIC_API_KEY;
-  const oauthToken = keys.claudeOauthToken ?? env.CLAUDE_CODE_OAUTH_TOKEN;
-  const mistralKey = keys.mistralApiKey ?? env.MISTRAL_API_KEY;
-  const geminiKey = keys.geminiApiKey ?? env.GEMINI_API_KEY;
-  const openaiKey = keys.openaiApiKey ?? env.OPENAI_API_KEY;
-  const openrouterKey = keys.openrouterApiKey ?? env.OPENROUTER_API_KEY;
+export function buildProviders(env: Env, keys: ProviderKeys, order: readonly string[]): Provider[] {
+  const apiKey = keys.anthropicApiKey;
+  const oauthToken = keys.claudeOauthToken;
+  const mistralKey = keys.mistralApiKey;
+  const geminiKey = keys.geminiApiKey;
+  const openaiKey = keys.openaiApiKey;
+  const openrouterKey = keys.openrouterApiKey;
+  const model = (id: string, fallback: string | undefined) => keys.models?.[id] ?? fallback;
+  /** Serveur à URL libre : celle du site (publique, vérifiée à chaque appel), sinon celle de `.env` (adresse interne permise). */
+  const endpoint = (id: string, envUrl: string | undefined, envHeaders: Record<string, string> | undefined) => {
+    const site = keys.urls?.[id];
+    if (site) return { baseUrl: site, headers: keys.headers?.[id], fetch: publicFetch };
+    return envUrl ? { baseUrl: envUrl, headers: envHeaders, fetch: undefined } : undefined;
+  };
+  const ollama = endpoint("ollama", env.OLLAMA_BASE_URL, env.OLLAMA_EXTRA_HEADERS);
+  const compat = endpoint("openai-compatible", env.OPENAI_COMPAT_BASE_URL, env.OPENAI_COMPAT_EXTRA_HEADERS);
+  const claudeModel = model("claude-api", env.CLAUDE_MODEL)!;
+  const subscriptionModel = model("claude-subscription", env.CLAUDE_MODEL)!;
+  const mistralModel = model("mistral", env.MISTRAL_MODEL)!;
+  const geminiModel = model("gemini", env.GEMINI_MODEL)!;
+  const openaiModel = model("openai", env.OPENAI_MODEL);
+  const openrouterModel = model("openrouter", env.OPENROUTER_MODEL);
+  const ollamaModel = model("ollama", env.OLLAMA_MODEL);
+  const compatModel = model("openai-compatible", env.OPENAI_COMPAT_MODEL);
   const factories: Record<string, () => Provider | undefined> = {
     "claude-api": () =>
       apiKey
         ? new AnthropicApiProvider({
             apiKey,
-            model: env.CLAUDE_MODEL,
+            model: claudeModel,
             pricePerMTok: priceOf(env.CLAUDE_PRICE_INPUT_PER_MTOK, env.CLAUDE_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
@@ -93,7 +120,7 @@ export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonl
       oauthToken
         ? new ClaudeSubscriptionProvider({
             oauthToken,
-            model: env.CLAUDE_MODEL,
+            model: subscriptionModel,
             workDir: join(env.DATA_DIR, "claude-home"),
           })
         : undefined,
@@ -103,7 +130,7 @@ export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonl
             id: "mistral",
             baseUrl: "https://api.mistral.ai/v1",
             apiKey: mistralKey,
-            model: env.MISTRAL_MODEL,
+            model: mistralModel,
             pricePerMTok: priceOf(env.MISTRAL_PRICE_INPUT_PER_MTOK, env.MISTRAL_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
@@ -111,54 +138,56 @@ export function buildProviders(env: Env, keys: ProviderKeys = {}, order: readonl
       geminiKey
         ? new GeminiProvider({
             apiKey: geminiKey,
-            model: env.GEMINI_MODEL,
+            model: geminiModel,
             pricePerMTok: priceOf(env.GEMINI_PRICE_INPUT_PER_MTOK, env.GEMINI_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
     openai: () =>
-      openaiKey && env.OPENAI_MODEL
+      openaiKey && openaiModel
         ? new OpenAiCompatibleProvider({
             id: "openai",
             baseUrl: "https://api.openai.com/v1",
             apiKey: openaiKey,
-            model: env.OPENAI_MODEL,
+            model: openaiModel,
             // Les modèles OpenAI récents refusent max_tokens.
             maxTokensField: "max_completion_tokens",
             pricePerMTok: priceOf(env.OPENAI_PRICE_INPUT_PER_MTOK, env.OPENAI_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
     openrouter: () =>
-      openrouterKey && env.OPENROUTER_MODEL
+      openrouterKey && openrouterModel
         ? new OpenAiCompatibleProvider({
             id: "openrouter",
             baseUrl: "https://openrouter.ai/api/v1",
             apiKey: openrouterKey,
-            model: env.OPENROUTER_MODEL,
+            model: openrouterModel,
             // Identification facultative auprès d'OpenRouter ; omise si le nom n'est pas en ASCII (refusé par fetch).
             headers: /^[\x20-\x7e]+$/.test(env.APP_NAME) ? { "X-Title": env.APP_NAME } : undefined,
             pricePerMTok: priceOf(env.OPENROUTER_PRICE_INPUT_PER_MTOK, env.OPENROUTER_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,
     ollama: () =>
-      env.OLLAMA_BASE_URL && env.OLLAMA_MODEL
+      ollama && ollamaModel
         ? new OpenAiCompatibleProvider({
             id: "ollama",
-            baseUrl: env.OLLAMA_BASE_URL,
-            apiKey: keys.ollamaApiKey ?? env.OLLAMA_API_KEY,
-            model: env.OLLAMA_MODEL,
-            headers: env.OLLAMA_EXTRA_HEADERS,
+            baseUrl: ollama.baseUrl,
+            apiKey: keys.ollamaApiKey,
+            model: ollamaModel,
+            headers: ollama.headers,
+            fetch: ollama.fetch,
             // Modèle local : rien n'est facturé.
             defaultCost: 0,
           })
         : undefined,
     "openai-compatible": () =>
-      env.OPENAI_COMPAT_BASE_URL && env.OPENAI_COMPAT_MODEL
+      compat && compatModel
         ? new OpenAiCompatibleProvider({
             id: "openai-compatible",
-            baseUrl: env.OPENAI_COMPAT_BASE_URL,
-            apiKey: keys.openaiCompatApiKey ?? env.OPENAI_COMPAT_API_KEY,
-            model: env.OPENAI_COMPAT_MODEL,
-            headers: env.OPENAI_COMPAT_EXTRA_HEADERS,
+            baseUrl: compat.baseUrl,
+            apiKey: keys.openaiCompatApiKey,
+            model: compatModel,
+            headers: compat.headers,
+            fetch: compat.fetch,
             pricePerMTok: priceOf(env.OPENAI_COMPAT_PRICE_INPUT_PER_MTOK, env.OPENAI_COMPAT_PRICE_OUTPUT_PER_MTOK),
           })
         : undefined,

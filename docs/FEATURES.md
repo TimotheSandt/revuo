@@ -35,6 +35,10 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | WEB-07 | Historique des revues | Fait |
 | WEB-08 | Coûts et usage par fournisseur | Fait |
 | WEB-09 | Clés fournisseurs : saisie, remplacement, jamais affichées | Fait |
+| WEB-10 | Refonte de l'interface : menu latéral avec page active, cartes, pastilles d'état, interrupteurs, mise en page mobile, page de connexion centrée | Fait |
+| PRV-09 | Page Fournisseurs : « Ajouter un fournisseur » (choix du type, nom libre, paramètres propres au type, modèles suggérés ou récupérés auprès du fournisseur), modification, suppression, ordre de repli réglé par boutons | Fait |
+| PRV-10 | Plusieurs fournisseurs du même type par compte (identifiants `ollama`, `ollama-2`…), fournisseur par défaut du compte (premier de l'ordre, bouton « Définir par défaut »), choix du fournisseur par dépôt avec repli facultatif sur l'ordre du compte | Fait |
+| REP-01 | Dépôts : interrupteur « Tous les dépôts » (activé par défaut, nouveaux dépôts relus d'office), sinon ajout manuel ; activation et désactivation par dépôt dans les deux cas | Fait |
 
 ## M3 : autres fournisseurs
 | ID | Fonctionnalité | Statut |
@@ -54,6 +58,7 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | USR-03 | Identifiants d'IA propres à chaque compte, utilisés pour les revues de ses dépôts | Fait |
 | USR-04 | Partage d'identifiants vers des comptes choisis, limites mensuelles pour soi et par partage | Fait |
 | USR-05 | Auteurs autorisés gérés sur le site (par compte, surcharge par dépôt) | Fait |
+| USR-06 | Réglages d'IA sur le site seulement : clés, modèle et ordre de repli par compte, auteurs de l'instance ; URL Ollama ou compatible par compte, publique et protégée (SSRF) ; anciennes variables de `.env` copiées en base | Partiel |
 
 ## M5 : dépôts externes
 | ID | Fonctionnalité | Statut |
