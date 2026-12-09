@@ -230,3 +230,14 @@ describe("ReviewService : relance depuis le site", () => {
     expect(setup({}, answer, { ownership, enabled: false }).service.rerun("o/r", 1, "t")).toBe("disabled");
   });
 });
+
+describe("ReviewService : remarques inexploitables", () => {
+  it("sont signalées dans le résumé publié au lieu de disparaître", async () => {
+    const text = JSON.stringify({ summary: "S", findings: [{ path: "src/a.ts", line: null, title: "t", body: "b", suggestion: null }] });
+    const s = setup({}, text);
+    await s.service.handle("pull_request", "d1", prEvent());
+    const body = JSON.stringify(s.api.createReview.mock.calls[0]);
+    expect(body).toContain("1 remarque(s) du modèle écartée(s)");
+    expect(body).toContain("@revuo review");
+  });
+});

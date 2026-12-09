@@ -8,7 +8,8 @@ const STATUS_LABEL: Record<string, string> = { done: '<span class="ok">publiée<
 const n = (x: number | null | undefined) => (x ?? 0).toLocaleString("fr-FR");
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${x.toFixed(x < 1 ? 4 : 2)} $`);
 /** Abonnement Claude : pas de facturation à l'usage, le coût enregistré est l'équivalent API calculé par le SDK. */
-const isSubscription = (provider: string | null | undefined) => provider === "claude-subscription" || provider === "claude-agent-subscription";
+// Fournisseurs supplémentaires du même type compris (`claude-subscription-2`…).
+const isSubscription = (provider: string | null | undefined) => /^claude-(agent-)?subscription(-\d+)?$/.test(provider ?? "");
 const cost = (r: { provider: string | null; costUsd: number | null }) =>
   isSubscription(r.provider) && r.costUsd !== null
     ? `<span title="Abonnement : non facturé à l'usage. Coût équivalent si l'appel avait été payé avec une clé API.">≈ ${usd(r.costUsd)} (équiv. API)</span>`
@@ -135,7 +136,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const outcome = deps.rerunReview(r.repo, r.prNumber, (req as AuthedRequest).session.login);
     const back = `<p><a href="/app/reviews?${new URLSearchParams({ repo: r.repo })}">← Revues de ${esc(r.repo)}</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">PR #${r.prNumber} sur GitHub</a></p>`;
     if (outcome === "queued") {
-      return render(reply, "Revue relancée", `<p class="ok">La revue de ${esc(r.repo)} #${r.prNumber} est en file. Elle apparaîtra dans l'historique, puis sur GitHub, d'ici quelques minutes.</p>${back}`, req);
+      return render(reply, "Revue relancée", `<p class="ok">La demande de revue de ${esc(r.repo)} #${r.prNumber} est en file. Sa publication sur GitHub dépend de la réussite de la revue ; en cas d'échec, le détail est dans l'historique ou dans les journaux du serveur.</p>${back}`, req);
     }
     const why = outcome === "disabled" ? "la revue est désactivée pour ce dépôt (page Dépôts)" : "l'app GitHub n'est plus installée sur ce compte";
     return render(reply, "Revue non relancée", `<p class="error">Impossible de relancer : ${why}.</p>${back}`, req, { status: 409 });

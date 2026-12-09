@@ -261,7 +261,11 @@ export class ReviewService {
       }
       this.d.store.recordUsage(reviewId, { provider: res.providerId, model: res.model, usage: res.usage, billing: res.billing });
       const out = parseReviewOutput(res.text);
-      if (out.dropped) this.d.log.warn({ repo, number, dropped: out.dropped }, "remarques du modèle inexploitables, écartées");
+      if (out.dropped) {
+        this.d.log.warn({ repo, number, dropped: out.dropped }, "remarques du modèle inexploitables, écartées");
+        // Signalé dans la revue publiée : un défaut mal localisé ne disparaît pas sans trace.
+        out.summary += `\n\n_${out.dropped.length} remarque(s) du modèle écartée(s) : fichier ou ligne manquant ou invalide. Relancez la revue (\`@${this.d.botSlug() ?? "app"} review\`) si besoin._`;
+      }
       const plan = planPublication(out, ctx.diff, {
         mode: s.publishMode,
         sha,

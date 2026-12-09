@@ -85,7 +85,7 @@ describe("parseReviewOutput", () => {
       findings: [
         { path: "a.ts", line: "3", severity: "HIGH", title: "t", body: "b", suggestion: null },
         { path: "b.ts", line: 4, severity: null, title: "", body: "Corps seul\nsuite", suggestion: "  " },
-        { path: "c.ts", line: 5, severity: "weird", title: "Titre seul" },
+        { path: "c.ts", line: 5, severity: "constructor", title: "Titre seul" },
         { path: "d.ts", line: null, title: "sans ligne", body: "b" },
         "pas un objet",
       ],
@@ -231,6 +231,8 @@ describe("sdkModelAndUsage", () => {
     expect(sdkModelAndUsage({ modelUsage: mu }, "sonnet").model).toBe("claude-sonnet-5-5-20261001");
     expect(sdkModelAndUsage({ modelUsage: mu }, "claude-opus-5-5").model).toBe("claude-sonnet-5-5-20261001");
     expect(sdkModelAndUsage({}, "m")).toEqual({ model: "m", usage: { inputTokens: 0, outputTokens: 0, costUsd: null } });
+    // modelUsage partiel (sortie seule) : l'entrée vient de `usage`.
+    expect(sdkModelAndUsage({ modelUsage: mu, usage: { input_tokens: 2, cache_read_input_tokens: 98 } }, "m").usage).toEqual({ inputTokens: 100, outputTokens: 510, costUsd: null });
     expect(sdkModelAndUsage({ usage: { input_tokens: 2, cache_read_input_tokens: 5, cache_creation_input_tokens: 7, output_tokens: 3 } }, "m").usage).toEqual({ inputTokens: 14, outputTokens: 3, costUsd: null });
   });
 });

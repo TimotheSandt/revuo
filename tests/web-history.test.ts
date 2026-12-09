@@ -119,8 +119,10 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect((await b.post("/app/reviews/4/rerun", { _csrf: csrfOf(page.body) })).body).toContain("désactivée");
   });
 
-  it("sans relance câblée, pas de bouton", async () => {
-    const { b } = await ready();
+  it("sans relance câblée, pas de bouton ; coût d'abonnement marqué équivalent API", async () => {
+    const { b, db } = await ready();
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, provider, model, cost_usd, kind) VALUES ('o/a', 9, 'x', 't', 'done', 'claude-subscription-2', 'm', 0.25, 'review')").run();
+    expect((await b.get("/app/reviews/6")).body).toContain("≈ 0.2500 $ (équiv. API)");
     expect((await b.get("/app/reviews/4")).body).not.toContain("/rerun");
   });
 

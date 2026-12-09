@@ -21,7 +21,9 @@ const SEVERITY_ALIASES: Record<string, (typeof SEVERITIES)[number]> = {
 const severity = z.preprocess((v) => {
   if (typeof v !== "string") return "minor";
   const k = v.trim().toLowerCase();
-  return (SEVERITIES as readonly string[]).includes(k) ? k : (SEVERITY_ALIASES[k] ?? "minor");
+  if ((SEVERITIES as readonly string[]).includes(k)) return k;
+  // Propriétés propres seulement : « constructor » ou « __proto__ » retombent sur minor.
+  return Object.hasOwn(SEVERITY_ALIASES, k) ? SEVERITY_ALIASES[k] : "minor";
 }, z.enum(SEVERITIES));
 
 const findingSchema = z.object({

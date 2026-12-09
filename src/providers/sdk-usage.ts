@@ -34,16 +34,12 @@ export function sdkModelAndUsage(result: SdkResultUsage, requestedModel: string)
     [...entries].sort((a, b) => num(b[1].outputTokens) - num(a[1].outputTokens))[0];
   const model = match?.[0] ?? requestedModel;
 
-  const detailed = entries.some(([, v]) => v.inputTokens !== undefined || v.outputTokens !== undefined);
-  let inputTokens: number;
-  let outputTokens: number;
-  if (detailed) {
-    inputTokens = entries.reduce((a, [, v]) => a + num(v.inputTokens) + num(v.cacheReadInputTokens) + num(v.cacheCreationInputTokens), 0);
-    outputTokens = entries.reduce((a, [, v]) => a + num(v.outputTokens), 0);
-  } else {
-    const u = result.usage ?? {};
-    inputTokens = num(u.input_tokens) + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens);
-    outputTokens = num(u.output_tokens);
-  }
+  // Somme sur tous les modèles (appels annexes compris : c'est la consommation réelle), champ par champ ;
+  // repli sur `usage` global quand `modelUsage` ne donne rien pour ce champ.
+  const u = result.usage ?? {};
+  const detailedIn = entries.reduce((a, [, v]) => a + num(v.inputTokens) + num(v.cacheReadInputTokens) + num(v.cacheCreationInputTokens), 0);
+  const detailedOut = entries.reduce((a, [, v]) => a + num(v.outputTokens), 0);
+  const inputTokens = detailedIn || num(u.input_tokens) + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens);
+  const outputTokens = detailedOut || num(u.output_tokens);
   return { model, usage: { inputTokens, outputTokens, costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : null } };
 }
