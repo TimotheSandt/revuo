@@ -19,7 +19,9 @@ Chez le gestionnaire de votre domaine, créez un enregistrement :
 | A | `revuo` | IP du VPS |
 | AAAA (si IPv6) | `revuo` | IPv6 du VPS |
 
-Si le domaine est chez Cloudflare, mettez l'enregistrement en **DNS seul** (nuage gris) pour que Caddy obtienne son certificat.
+Si le domaine est chez Cloudflare, le plus simple est de mettre l'enregistrement en **DNS seul** (nuage gris). Le mode proxy (nuage orange) fonctionne aussi, à deux conditions :
+- dans Cloudflare, **SSL/TLS > Overview > Full (strict)**. En mode « Flexible », Cloudflare appelle le serveur en HTTP, Caddy (ou nginx) redirige vers HTTPS, et la page boucle sans fin ;
+- dans `.env`, ajoutez les plages d'adresses de Cloudflare (https://www.cloudflare.com/ips/) à `TRUST_PROXY`, par exemple `TRUST_PROXY=loopback,uniquelocal,173.245.48.0/20,103.21.244.0/22,…`, sinon le serveur voit l'adresse de Cloudflare au lieu de celle du visiteur et la limitation des tentatives de connexion bloque tout le monde à la fois.
 Vérification (patientez quelques minutes) : `dig +short revuo.example.com` doit renvoyer l'IP.
 
 ## 3. Sécuriser le serveur
@@ -48,6 +50,15 @@ curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker vous
 exit   # puis reconnectez-vous
 docker run --rm hello-world
+```
+Installez Docker par ce script (paquets officiels), pas par `snap` : deux installations côte à côte se disputent les ports. `snap list | grep docker` ne doit rien afficher (sinon `sudo snap remove docker`).
+
+**Résolution DNS dans les conteneurs** : sur certains VPS (résolveur `systemd-resolved` en 127.0.0.53), les conteneurs n'arrivent pas à résoudre les noms, et Caddy échoue avec `lookup acme-v02.api.letsencrypt.org on 127.0.0.53:53: … connection refused`. Vérifiez, et corrigez si besoin en donnant des résolveurs publics à Docker :
+```bash
+docker run --rm busybox nslookup github.com        # doit afficher une adresse
+# en cas d'échec ; si /etc/docker/daemon.json existe déjà, ajoutez-y la clé "dns" au lieu de l'écraser
+echo '{"dns": ["1.1.1.1", "9.9.9.9"]}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
 ```
 
 ## 5. Récupérer le code
@@ -108,6 +119,30 @@ curl https://revuo.example.com/healthz   # {"status":"ok"}
 docker compose logs -f app        # Ctrl+C pour quitter
 ```
 Au premier appel, Caddy obtient le certificat HTTPS (quelques secondes). Si le certificat échoue : vérifiez le DNS et que les ports 80/443 sont ouverts (`docker compose logs caddy`).
+
+Si `docker compose up` échoue avec `failed to bind host port 0.0.0.0:80/tcp: address already in use`, un autre programme occupe déjà les ports 80 et 443 : `sudo ss -ltnp | grep -E ':(80|443) '`. Si c'est un serveur web qui publie d'autres sites (nginx, Apache), suivez la variante ci-dessous. Si c'est un nginx ou un Apache installé d'office et inutilisé : `sudo systemctl disable --now nginx apache2`, puis relancez.
+
+### Variante : derrière un nginx existant
+Le serveur publie déjà d'autres sites avec nginx (ou Apache, Traefik) : Revuo tourne sans Caddy, n'écoute que sur `127.0.0.1:3000`, et nginx le publie en HTTPS avec un certificat obtenu par certbot.
+```bash
+docker compose down --remove-orphans        # si la variante Caddy a déjà été lancée (rien n'est perdu : même volume)
+docker compose -f docker-compose.nginx.yml up -d --build
+curl -s http://127.0.0.1:3000/healthz        # {"status":"ok"}
+
+sudo cp nginx/revuo.conf /etc/nginx/sites-available/revuo
+sudo nano /etc/nginx/sites-available/revuo   # remplacez revuo.example.com
+sudo ln -s /etc/nginx/sites-available/revuo /etc/nginx/sites-enabled/revuo
+sudo nginx -t && sudo systemctl reload nginx
+sudo apt -y install certbot python3-certbot-nginx
+sudo certbot --nginx -d revuo.example.com    # certificat, bloc 443 et redirection HTTP → HTTPS
+curl https://revuo.example.com/healthz
+```
+- `DOMAIN` reste requis dans `.env` (le fichier de base le vérifie), `PUBLIC_URL` doit être l'adresse HTTPS publique.
+- `client_max_body_size 10m` de l'exemple est nécessaire : nginx refuse par défaut les requêtes de plus de 1 Mo, et un gros webhook GitHub serait rejeté (413).
+- Ajoutez dans le bloc 443 créé par certbot les en-têtes de sécurité indiqués en commentaire dans `nginx/revuo.conf` (Caddy les pose dans la variante par défaut).
+- L'adresse du visiteur passe par `X-Forwarded-For` ; l'app fait confiance aux proxys locaux et privés (`TRUST_PROXY`, défaut `loopback,uniquelocal`), ce qui couvre nginx sur l'hôte. Le site décide HTTPS et cookies `Secure` d'après `PUBLIC_URL`, pas d'après `X-Forwarded-Proto`.
+- Derrière Cloudflare en mode proxy, rétablissez dans nginx l'adresse du visiteur (`real_ip_header CF-Connecting-IP` et `set_real_ip_from` pour chaque plage de Cloudflare, voir la fin de `nginx/revuo.conf`) et réglez SSL en Full (strict).
+- Dans toute la suite, remplacez `docker compose …` par `docker compose -f docker-compose.nginx.yml …` (logs, mise à jour, `exec`). `./backup.sh` fonctionne tel quel s'il est lancé avec `COMPOSE_FILE=docker-compose.nginx.yml ./backup.sh`.
 
 ## 8. Créer l'app GitHub (un clic)
 1. Ouvrez `https://revuo.example.com/setup?token=VOTRE_SETUP_TOKEN` (pour une organisation : ajoutez `&org=NOM_ORG`).
@@ -184,7 +219,11 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 | Connexion au site : « Compte en attente » | Un administrateur valide le compte dans **Comptes** |
 | GitHub affiche « redirect_uri is not associated » | Ajoutez la Callback URL de l'étape 8 dans les réglages de l'app |
 | Second facteur perdu | `docker compose exec app node dist/cli/reset-mfa.js VOTRE_LOGIN` |
-| Pas de HTTPS | DNS non propagé, ports 80/443 fermés, ou Cloudflare en mode proxy |
+| Pas de HTTPS | DNS non propagé, ports 80/443 fermés, ou Cloudflare en mode proxy sans SSL Full (strict) |
+| Caddy : `lookup … on 127.0.0.53:53: connection refused` | Les conteneurs ne résolvent pas les noms : clé `dns` de `/etc/docker/daemon.json` (étape 4) |
+| `address already in use` sur le port 80 ou 443 | Un nginx ou Apache occupe les ports : variante « derrière un nginx existant » (étape 7), ou désactivez-le |
+| Boucle de redirections (`ERR_TOO_MANY_REDIRECTS`) | Cloudflare en SSL « Flexible » : passez en Full (strict) |
+| Webhook GitHub en 413 | nginx : `client_max_body_size 10m` manquant |
 
 ## Sécurité
 - Aucun secret dans les dépôts surveillés : tout est dans `deploy/.env` (droits 600) et la base chiffrée (AES-256-GCM).
