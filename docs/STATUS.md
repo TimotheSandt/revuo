@@ -146,11 +146,18 @@ Suites de la revue CodeRabbit de la PR #33 (jalon 4 → dev, 13 remarques, toute
 
 Doc du jalon : `docs/INSTALLATION.md` « Plusieurs comptes » (inscription, installation de l'app, identifiants, auteurs, partages, mise à jour d'une installation antérieure), dépannage et sécurité ; `docs/ARCHITECTURE.md` « Comptes ».
 
+### Lot « réglages d'IA sur le site » (branche `claude/project-thread-hu0c3r`)
+| ID | Preuve |
+|---|---|
+| USR-06 | `src/config/env.ts` : `ALLOWED_AUTHORS`, `PROVIDER_ORDER`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` et les autres `*_API_KEY` retirés du schéma (`tests/env.test.ts`). Migration 13 (`instance_settings`, `users.provider_order`). `src/config/legacy.ts` `importLegacyEnv` : copie unique en base (clés chiffrées, ordre et auteurs de l'instance), jamais d'écrasement ni de recopie, identifiant inconnu refusé (`tests/instance-settings.test.ts` « migration »). `src/accounts/orders.ts` `ProviderOrderStore` (instance pour les administrateurs, le sien pour un membre, sinon tous) et `src/accounts/authors.ts` (liste de l'instance en base) ; `src/index.ts` les passe au pipeline. `src/providers/index.ts` `buildProviders` : clés du site seulement, modèle du site prioritaire, URL du site jointe par `publicFetch`. `src/providers/public-fetch.ts` : HTTPS, adresses privées, locales, CGNAT, lien local, NAT64 et réservées refusées dans le `lookup` de la socket, sans redirection, réponse bornée (`tests/instance-settings.test.ts` « SSRF » ; essai réel : `https://api.github.com` joint, `localtest.me` → 127.0.0.1 refusé `EADDRNOTPUBLIC`). Page Fournisseurs (`src/web/providers.ts`) : modèle, URL et en-têtes chiffrés, ordre par défaut ; page Dépôts : auteurs de l'instance (administrateurs). Tests `tests/web-settings.test.ts`, `tests/credentials.test.ts`, `tests/authors.test.ts`. **Partiel** : jamais essayé contre un vrai Ollama exposé publiquement. |
+
+Changements de comportement : ces variables de `.env` ne sont plus lues (copiées une fois en base puis ignorées) ; sans ordre enregistré, tous les fournisseurs qui ont une clé sont essayés (avant : `claude-subscription,claude-api`) ; un membre peut brancher son propre serveur de modèles par une URL publique.
+
 ## Essai réel
 Plan pas à pas pour essayer `dev` sur un VPS contre un vrai GitHub et de vrais modèles, avec journal à remplir : [ESSAI-VPS.md](ESSAI-VPS.md). **Absent** : essai pas encore fait (2026-12-08).
 
 ## Commandes vérifiées (Node 24.20, npm 11.19)
-`npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 170 tests verts), `npm run build` : tous sans erreur le 2026-12-08, après intégration de `dev` (suites de #18 et #20) dans le jalon 3.
+`npm run typecheck`, `npm run lint`, `npm test` (19 fichiers, 224 tests verts), `npm run build` : tous sans erreur le 2026-12-09 (lot USR-06).
 Fin du jalon 3 : depuis un clone propre de `milestone/m3-fournisseurs` (167071d, après #27), `npm ci`, `npm run typecheck`, `npm run lint`, `npm test` (13 fichiers, 158 tests verts) et `npm run build` passent sans erreur (Node 24.20, 2026-12-02).
 Fin du jalon 2 : même vérification sur 1ef6bf8 (Node 22.23, 137 tests).
 

@@ -65,43 +65,40 @@ nano .env
 ```
 Reportez les deux valeurs générées, puis renseignez :
 - `DOMAIN` et `PUBLIC_URL` (`https://revuo.example.com`) ;
-- `ALLOWED_AUTHORS` : votre login GitHub (et ceux des collaborateurs dont les PR doivent être relues) ;
 - `ADMIN_LOGINS` : votre login GitHub (administrateur du site) ;
 - `SIGNUP_MODE` : `closed` si vous êtes seul (défaut), `approval` pour laisser d'autres personnes s'inscrire avec leur compte GitHub après votre validation (page **Comptes** du site), `open` pour une inscription libre ;
 - `WEB_ALLOWED_LOGINS` (facultatif) : comptes toujours autorisés sans validation. Une installation antérieure aux comptes peut garder cette seule variable : ses comptes restent administrateurs tant que `ADMIN_LOGINS` est vide ;
-- au moins un fournisseur d'IA (section suivante).
+- rien pour l'IA : clés, ordre de repli, modèles et auteurs autorisés se règlent sur le site après la première connexion (étape 9). Seuls les modèles par défaut et l'URL d'un serveur de modèles interne restent dans `.env` (section suivante).
 
 **Sauvegardez `MASTER_KEY` dans votre gestionnaire de mots de passe** : sans elle, les secrets en base sont perdus.
 
-### Fournisseur d'IA : Claude
-- **Abonnement Claude** : sur votre PC, avec Claude Code installé, lancez `claude setup-token` et copiez le jeton dans `CLAUDE_CODE_OAUTH_TOKEN`. Les revues consomment le quota de votre abonnement. Vérifiez que les conditions d'utilisation d'Anthropic autorisent cet usage automatisé pour votre cas.
-- **Clé API** : créez une clé sur console.anthropic.com et copiez-la dans `ANTHROPIC_API_KEY` (facturation à l'usage).
-- Les clés peuvent aussi être saisies plus tard sur le site (page **Fournisseurs**) : elles sont chiffrées en base et remplacent celles de `.env`.
-- Avec les deux, `PROVIDER_ORDER` fixe l'ordre : si le premier échoue (quota, panne), le suivant prend le relais.
+### Fournisseurs d'IA
+Les identifiants se saisissent sur le site, page **Fournisseurs**, une fois connecté (étape 9). Ils sont chiffrés en base et jamais réaffichés. Un administrateur règle ceux de l'instance (ses dépôts et ceux qui ne sont rattachés à aucun compte), chaque membre règle les siens.
 
-### Autres fournisseurs d'IA
-Chaque fournisseur s'active quand sa clé (dans `.env` ou sur le site) et, s'il en faut, son modèle et son URL sont renseignés, **et** qu'il figure dans l'ordre utilisé pour le dépôt : l'ordre propre au dépôt (page **Dépôts**) s'il en a un, sinon `PROVIDER_ORDER`. Identifiants possibles : `claude-subscription`, `claude-api`, `mistral`, `gemini`, `openai`, `openrouter`, `ollama`, `openai-compatible` ; un identifiant mal orthographié empêche le démarrage.
+| Fournisseur | Identifiant | Où obtenir la clé | Modèle par défaut (`.env`) |
+|---|---|---|---|
+| Abonnement Claude | `claude-subscription` | sur votre PC, avec Claude Code : `claude setup-token`. Les revues consomment le quota de l'abonnement ; vérifiez que les conditions d'Anthropic autorisent cet usage automatisé | `CLAUDE_MODEL` |
+| Claude par clé API | `claude-api` | console.anthropic.com (facturation à l'usage) | `CLAUDE_MODEL` |
+| Mistral | `mistral` | console.mistral.ai, « API Keys » | `MISTRAL_MODEL` (défaut `mistral-large-latest`) |
+| Google Gemini | `gemini` | aistudio.google.com, « Get API key » (offre gratuite, limitée en requêtes par minute et par jour) | `GEMINI_MODEL` (défaut `gemini-2.5-flash`) |
+| OpenAI | `openai` | platform.openai.com, « API keys » | `OPENAI_MODEL` (aucun défaut : à choisir dans `.env` ou sur le site) |
+| OpenRouter | `openrouter` | openrouter.ai, « Keys » ; un seul compte pour de nombreux modèles | `OPENROUTER_MODEL` (aucun défaut, ex. `mistralai/mistral-large`) |
+| Ollama | `ollama` | clé facultative | `OLLAMA_MODEL` |
+| vLLM, LM Studio, autre API compatible OpenAI | `openai-compatible` | selon le serveur | `OPENAI_COMPAT_MODEL` |
 
-| Fournisseur | Où obtenir la clé | Variables |
-|---|---|---|
-| Mistral | console.mistral.ai, « API Keys » | `MISTRAL_API_KEY`, `MISTRAL_MODEL` (défaut `mistral-large-latest`) |
-| Google Gemini | aistudio.google.com, « Get API key » (offre gratuite, limitée en requêtes par minute et par jour) | `GEMINI_API_KEY`, `GEMINI_MODEL` (défaut `gemini-2.5-flash`) |
-| OpenAI | platform.openai.com, « API keys » | `OPENAI_API_KEY`, `OPENAI_MODEL` (obligatoire) |
-| OpenRouter | openrouter.ai, « Keys » ; un seul compte pour de nombreux modèles | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (obligatoire, ex. `mistralai/mistral-large`) |
-| Ollama | aucune (serveur local) | `OLLAMA_BASE_URL` (ex. `http://100.64.0.2:11434/v1`), `OLLAMA_MODEL`, `OLLAMA_API_KEY` facultative |
-| vLLM, LM Studio, autre API compatible OpenAI | selon le serveur | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL`, `OPENAI_COMPAT_API_KEY` facultative |
+Sur la page **Fournisseurs**, chaque compte peut aussi :
+- **choisir un modèle** par fournisseur (vide = modèle par défaut de `.env`) ;
+- **régler l'ordre de repli par défaut** : si le premier échoue (quota, panne), le suivant prend le relais. Vide = tous les fournisseurs, dans l'ordre du tableau ; ceux sans clé sont sautés. Un dépôt peut avoir son propre ordre (page **Dépôts**, champ « Ordre des fournisseurs »), par exemple un modèle local gratuit pour un dépôt personnel et Claude pour un dépôt de travail ;
+- **brancher son propre Ollama ou vLLM** : saisir son URL (`https://…/v1`), un jeton (champ clé, envoyé en `Authorization: Bearer`) et au besoin des en-têtes d'authentification en JSON (ex. jeton Cloudflare Access). L'URL doit être **publique et en HTTPS** : localhost, adresses privées (réseau local, Tailscale), lien local et adresses de métadonnées sont refusés, l'adresse est revérifiée à chaque appel et une redirection n'est pas suivie. Le serveur est exposé par un tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok) ou derrière un reverse proxy avec authentification : voir [TUNNELS.md](TUNNELS.md).
 
-Exemple : Gemini gratuit d'abord, Claude par clé API en secours :
-```env
-GEMINI_API_KEY=...
-ANTHROPIC_API_KEY=...
-PROVIDER_ORDER=gemini,claude-api
-```
-- Tarifs (facultatifs, pour le suivi des coûts) : `<FOURNISSEUR>_PRICE_INPUT_PER_MTOK` et `<FOURNISSEUR>_PRICE_OUTPUT_PER_MTOK` en USD par million de jetons (`MISTRAL_`, `GEMINI_`, `OPENAI_`, `OPENROUTER_`, `OPENAI_COMPAT_`). Sans tarif, OpenRouter reprend le coût renvoyé dans sa réponse ; Ollama compte 0 ; les autres affichent un coût inconnu.
-- Le mode de revue « agent » reste réservé à Claude : avec un autre fournisseur, la revue se fait en mode simple.
-- Ordre propre à un dépôt : page **Dépôts** du site, champ « Ordre des fournisseurs » (vide = `PROVIDER_ORDER`). Exemple : un modèle local gratuit pour un dépôt personnel, Claude pour un dépôt de travail. Le mode agent prend le premier fournisseur Claude de cet ordre qui dispose d'un identifiant.
-- Pour joindre un Ollama ou un vLLM qui tourne chez vous depuis le VPS (Tailscale ou Cloudflare Tunnel) : voir [TUNNELS.md](TUNNELS.md).
+Serveur de modèles de l'instance sur le réseau interne (ex. Ollama joint par Tailscale) : seul l'administrateur du serveur peut viser une adresse privée, par `OLLAMA_BASE_URL` (ex. `http://100.64.0.2:11434/v1`) ou `OPENAI_COMPAT_BASE_URL` dans `.env`, avec au besoin `OLLAMA_EXTRA_HEADERS` / `OPENAI_COMPAT_EXTRA_HEADERS`. Ce serveur ne sert qu'aux dépôts de l'instance et des administrateurs, jamais aux membres.
+
+- Tarifs (facultatifs, pour le suivi des coûts) : `<FOURNISSEUR>_PRICE_INPUT_PER_MTOK` et `<FOURNISSEUR>_PRICE_OUTPUT_PER_MTOK` en USD par million de jetons (`CLAUDE_`, `MISTRAL_`, `GEMINI_`, `OPENAI_`, `OPENROUTER_`, `OPENAI_COMPAT_`). Sans tarif, OpenRouter reprend le coût renvoyé dans sa réponse ; Ollama compte 0 ; les autres affichent un coût inconnu.
+- Le mode de revue « agent » reste réservé à Claude : il prend le premier fournisseur Claude de l'ordre qui dispose d'un identifiant ; sinon la revue se fait en mode simple.
 - Un modèle local doit avoir un contexte assez long pour le diff et les fichiers liés (32 000 jetons ou plus conseillés) : avec Ollama, réglez `num_ctx` dans un Modelfile ou `OLLAMA_CONTEXT_LENGTH`, sinon le début du prompt est tronqué sans erreur.
+
+### Mise à jour d'une installation qui avait des clés dans `.env`
+`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, les autres `*_API_KEY`, `PROVIDER_ORDER` et `ALLOWED_AUTHORS` ne sont plus lus. Au premier démarrage après la mise à jour, leurs valeurs sont copiées en base, une seule fois, comme réglages de l'instance (clés chiffrées, ordre par défaut, auteurs de l'instance) ; une valeur déjà saisie sur le site n'est jamais écrasée. Le journal liste les variables copiées : retirez-les ensuite de `.env`. Une clé retirée plus tard sur le site ne revient pas au redémarrage.
 
 ## 7. Démarrer
 ```bash
@@ -126,8 +123,8 @@ Permissions demandées (minimales) : Metadata (lecture), Contents (lecture), Pul
 ## 9. Se connecter au site
 1. Ouvrez `https://revuo.example.com/login` et cliquez sur **Se connecter avec GitHub**.
 2. Première connexion : scannez le QR code avec une application TOTP (Aegis, 2FAS, 1Password…) et saisissez le code. **Notez les 10 codes de secours** affichés une seule fois.
-3. Page **Dépôts** : auteurs autorisés par défaut pour vos dépôts, puis réglages propres à chaque dépôt (activer ou non, auteurs autorisés, branches, langue, consignes, publication). Un champ vide reprend la valeur par défaut.
-4. Page **Fournisseurs** : clés d'IA, jamais réaffichées. Un administrateur gère celles de l'instance ; un membre gère les siennes (voir ci-dessous).
+3. Page **Fournisseurs** : clés d'IA (jamais réaffichées), modèles, ordre de repli par défaut, URL de votre propre Ollama ou vLLM. Un administrateur gère ceux de l'instance ; un membre gère les siens (voir ci-dessous).
+4. Page **Dépôts** : auteurs autorisés par défaut pour vos dépôts (par défaut : vous seul), auteurs des dépôts de l'instance (administrateurs), puis réglages propres à chaque dépôt (activer ou non, auteurs autorisés, branches, langue, consignes, publication, ordre des fournisseurs). Un champ vide reprend la valeur par défaut.
 5. Page **Partages** : limites mensuelles pour vous-même, partage de vos identifiants avec d'autres comptes.
 6. Page **Sécurité** : ajoutez une passkey (Touch ID, Windows Hello, YubiKey) pour vous connecter sans code.
 7. Page **Comptes** (administrateurs) : validation des inscriptions, suspension, propriétaire de chaque installation de l'app.
@@ -144,13 +141,13 @@ Avec `SIGNUP_MODE=approval` (ou `open`), d'autres personnes peuvent utiliser vot
 
 1. La personne ouvre `/login` et se connecte avec GitHub. Avec `approval`, elle voit « Compte en attente » : validez-la dans **Comptes**.
 2. Elle s'inscrit au second facteur, puis installe l'app GitHub sur ses dépôts (lien de l'app : `https://github.com/apps/<nom de l'app>`). Les dépôts d'une installation appartiennent à la personne qui l'a faite ; un administrateur peut changer ce rattachement dans **Comptes**.
-3. Dans **Fournisseurs**, elle colle ses propres identifiants : jeton `claude setup-token` de son abonnement Claude, ou clé API d'un fournisseur. Les clés de `.env` et les serveurs locaux (Ollama, API compatible) restent réservés aux administrateurs.
+3. Dans **Fournisseurs**, elle colle ses propres identifiants : jeton `claude setup-token` de son abonnement Claude, clé API d'un fournisseur, ou URL publique de son propre Ollama ou vLLM avec son jeton. Elle choisit ses modèles et son ordre de repli. Le serveur de modèles interne de l'instance (URL de `.env`) reste réservé aux administrateurs.
 4. Dans **Dépôts**, elle règle les auteurs dont les PR sont relues (par défaut : elle seule).
 5. Dans **Partages**, tout compte peut partager ses identifiants avec des comptes choisis, avec une limite mensuelle en nombre d'appels et en coût estimé ; chacun peut aussi se fixer une limite. Les identifiants partagés sont essayés après les siens.
 
 Chaque compte ne voit que ses dépôts, son historique et ses coûts ; les administrateurs voient tout et utilisent les identifiants de l'instance.
 
-**Mise à jour d'une installation antérieure aux comptes** : rien à changer. Les comptes de `WEB_ALLOWED_LOGINS` restent administrateurs tant que `ADMIN_LOGINS` est vide, `ALLOWED_AUTHORS` reste la liste des auteurs des dépôts de l'instance et des administrateurs, et les clés déjà saisies sur le site restent celles de l'instance. Les installations existantes sont rattachées au compte du même nom (sinon à l'instance) à leur premier événement ou au premier affichage de la page Dépôts.
+**Mise à jour d'une installation antérieure aux comptes** : les comptes de `WEB_ALLOWED_LOGINS` restent administrateurs tant que `ADMIN_LOGINS` est vide ; `ALLOWED_AUTHORS` et les clés de `.env` sont copiés en base comme réglages de l'instance (voir « Mise à jour d'une installation qui avait des clés dans `.env` »). Les installations existantes sont rattachées au compte du même nom (sinon à l'instance) à leur premier événement ou au premier affichage de la page Dépôts.
 
 ## 10. Vérifier de bout en bout
 1. Dans un dépôt où l'app est installée, ouvrez une PR de test avec une modification de code.
@@ -175,10 +172,12 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 |---|---|
 | Livraison GitHub en 401 | Secret de webhook différent : recréez l'app ou vérifiez la base de données restaurée |
 | Livraison en 503 | App non configurée : refaites l'étape 8 |
-| Aucune revue, log « auteur non autorisé » | Ajoutez le login aux auteurs autorisés (page **Dépôts**) ; pour les dépôts de l'instance, `ALLOWED_AUTHORS` puis `docker compose up -d` |
+| Aucune revue, log « PR ignorée » (auteur) | Ajoutez le login aux auteurs autorisés (page **Dépôts** : les vôtres, ou ceux de l'instance pour un dépôt rattaché à aucun compte) |
 | Revue en échec « aucun identifiant d'IA utilisable pour ce compte » | Le propriétaire du dépôt doit enregistrer une clé (page **Fournisseurs**), ou ses limites du mois sont atteintes (page **Partages**) |
-| Log « Aucun fournisseur d'IA configuré » | Aucun fournisseur de `PROVIDER_ORDER` n'est utilisable : renseignez une clé (et le modèle s'il en faut). Les dépôts qui ont leur propre ordre (page **Dépôts**) ne dépendent pas de `PROVIDER_ORDER` |
-| « Configuration invalide : PROVIDER_ORDER… identifiant inconnu » | Corrigez l'orthographe : identifiants listés dans la section « Autres fournisseurs d'IA » |
+| Log « Aucun fournisseur d'IA configuré pour l'instance » | Enregistrez une clé (et le modèle s'il en faut) sur la page **Fournisseurs** ; vérifiez que l'ordre par défaut la contient |
+| Log « variables de .env copiées en base » ou « ignorées » | Mise à jour : les valeurs sont désormais en base, retirez ces variables de `.env` |
+| « Configuration invalide : PROVIDER_ORDER… identifiant inconnu » | Ancienne variable mal orthographiée : corrigez-la pour qu'elle soit copiée, ou retirez-la et réglez l'ordre sur le site |
+| Revue en échec « [ollama] injoignable (EADDRNOTPUBLIC) » | L'URL saisie sur le site pointe vers une adresse privée ou locale : exposez le serveur par un tunnel ou un reverse proxy public en HTTPS |
 | Revue en échec « [ollama] injoignable (…) » | Le serveur local ou le tunnel est coupé, ou `OLLAMA_BASE_URL` est faux : [TUNNELS.md](TUNNELS.md), section Dépannage |
 | Revue échoue avec le jeton d'abonnement | Jeton expiré ou quota atteint : régénérez-le ou ajoutez la clé API en repli |
 | Connexion au site : « Ce compte GitHub n'est pas autorisé » | Ajoutez le login dans `ADMIN_LOGINS` ou `WEB_ALLOWED_LOGINS`, ou passez `SIGNUP_MODE` à `approval`, puis `docker compose up -d` |
@@ -192,5 +191,6 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 - Site : connexion GitHub réservée aux comptes de `.env` et aux comptes validés (`SIGNUP_MODE`), second facteur obligatoire (TOTP ou passkey), sessions de `SESSION_TTL_HOURS` heures (12 par défaut) dont seule l'empreinte est en base, jetons CSRF, limitation des tentatives (20 par IP et 10 par compte par quart d'heure ; l'adresse client n'est lue dans `X-Forwarded-For` qu'à travers les proxys listés dans `TRUST_PROXY`, par défaut adresses locales et privées : si un autre proxy public précède Caddy, ajoutez son adresse), CSP stricte.
 - La toute première inscription TOTP se fait juste après la connexion GitHub : faites-la vous-même dès l'installation, sinon quiconque prendrait votre compte GitHub pourrait inscrire son propre facteur.
 - Le contenu des PR est traité comme une donnée non fiable par le prompt. En mode simple, le modèle n'a accès à aucun outil. En mode agent, il n'a que trois outils de lecture du dépôt relu (`list_files`, `read_file`, `search`, bornés en volume et en temps) ; les outils intégrés du SDK (shell, écriture, web) sont désactivés (`tools: []`, à confirmer au premier essai réel, voir `docs/GAPS.md`).
-- Ne relisez que des auteurs de confiance : les auteurs autorisés (page **Dépôts**, `ALLOWED_AUTHORS` pour l'instance) existent pour cela.
+- Ne relisez que des auteurs de confiance : les auteurs autorisés (page **Dépôts**) existent pour cela.
+- URL de serveur de modèles saisies sur le site : HTTPS et adresse publique seulement, revérifiée à la connexion (protection contre un DNS qui change de réponse), sans suivre de redirection. Seules `OLLAMA_BASE_URL` et `OPENAI_COMPAT_BASE_URL` de `.env`, fixées par l'administrateur du serveur, peuvent viser le réseau interne.
 - Un compte validé fait appeler l'IA avec ses propres identifiants : en mode `open`, n'importe quel compte GitHub peut s'inscrire et installer l'app. Préférez `approval` sur une instance publique.

@@ -54,6 +54,7 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | USR-03 | Identifiants d'IA propres à chaque compte, utilisés pour les revues de ses dépôts | Fait |
 | USR-04 | Partage d'identifiants vers des comptes choisis, limites mensuelles pour soi et par partage | Fait |
 | USR-05 | Auteurs autorisés gérés sur le site (par compte, surcharge par dépôt) | Fait |
+| USR-06 | Réglages d'IA sur le site seulement : clés, modèle et ordre de repli par compte, auteurs de l'instance ; URL Ollama ou compatible par compte, publique et protégée (SSRF) ; anciennes variables de `.env` copiées en base | Partiel |
 
 ## M5 : dépôts externes
 | ID | Fonctionnalité | Statut |

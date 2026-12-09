@@ -11,10 +11,10 @@ Remplacez `revuo.example.com`, `vous` et `vous/revuo-essai` par vos valeurs. Cha
 | Un VPS Ubuntu 24.04 et un sous-domaine | [INSTALLATION.md](INSTALLATION.md) étapes 1 à 4 |
 | Un **second compte GitHub** (le vôtre secondaire ou celui d'une personne de confiance) | Tester l'inscription, la validation, la propriété des dépôts et les partages (étape 6) |
 | Un dépôt de test vide, par exemple `vous/revuo-essai` | Ne pas mélanger l'essai et vos vrais dépôts |
-| Les identifiants des fournisseurs à tester (tableau de l'étape 4) | Un appel réel par fournisseur |
+| Les identifiants des fournisseurs à tester (tableau de l'étape 4) | Un appel réel par fournisseur ; ils se saisissent sur le site, pas dans `.env` |
 | Une application TOTP et, si possible, un appareil à passkey (Touch ID, Windows Hello, YubiKey avec PIN) | Second facteur sur appareil réel |
 
-Les clés ne passent **jamais** par une ligne de commande, un ticket ou une PR : seulement dans `deploy/.env` (droits 600) ou sur la page **Fournisseurs**.
+Les clés ne passent **jamais** par une ligne de commande, un ticket ou une PR : seulement sur la page **Fournisseurs** (`deploy/.env`, droits 600, ne garde que `MASTER_KEY`, `SETUP_TOKEN` et les en-têtes d'un serveur interne).
 
 ## 1. Installer `dev` sur le VPS
 Suivez [INSTALLATION.md](INSTALLATION.md) étapes 1 à 7, avec une seule différence à l'étape 5 : récupérez la branche `dev`.
@@ -23,7 +23,10 @@ git clone -b dev https://github.com/TimotheSandt/revuo.git
 cd revuo/deploy
 git log --oneline -1          # noter le commit essayé dans le journal
 ```
-Serveur déjà installé depuis `main` : `cd ~/revuo && git fetch origin dev && git switch dev && cd deploy && docker compose up -d --build`. Les migrations 7 à 12 s'appliquent au démarrage.
+Serveur déjà installé depuis `main` : `cd ~/revuo && git fetch origin dev && git switch dev && cd deploy && docker compose up -d --build`. Les migrations 7 à 13 s'appliquent au démarrage, et les anciennes variables `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `PROVIDER_ORDER`, `ALLOWED_AUTHORS` sont copiées en base :
+- [ ] log `variables de .env copiées en base` avec leurs noms (jamais leurs valeurs) ; les clés apparaissent « Enregistrée sur le site » dans **Fournisseurs**, les auteurs dans **Dépôts** (« Auteurs autorisés de l'instance ») ;
+- [ ] retirer ces variables de `.env`, `docker compose up -d` : plus d'avertissement, revues inchangées ;
+- [ ] retirer une clé sur le site, la remettre dans `.env`, redémarrer : elle ne revient pas (log « ignorées »).
 
 Pour la première passe, `.env` minimal :
 ```env
@@ -32,13 +35,11 @@ PUBLIC_URL=https://revuo.example.com
 MASTER_KEY=...            # openssl rand -base64 32, copiée dans le gestionnaire de mots de passe
 SETUP_TOKEN=...           # openssl rand -hex 24
 APP_NAME=Revuo            # changer si le nom est pris sur GitHub (ex. Revuo-Timothe)
-ALLOWED_AUTHORS=vous
 ADMIN_LOGINS=vous
 SIGNUP_MODE=closed        # passé à approval à l'étape 6
-ANTHROPIC_API_KEY=...     # ou CLAUDE_CODE_OAUTH_TOKEN ; au moins un fournisseur
-PROVIDER_ORDER=claude-api
 LOG_LEVEL=info
 ```
+Aucune clé d'IA ni auteur ici : ils se règlent sur le site à l'étape 2.
 Attendu :
 - [ ] `docker compose ps` : `app` (healthy), `caddy` Up.
 - [ ] `curl -s https://revuo.example.com/healthz` → `{"status":"ok"}` avec un certificat valide (`curl -v` sans `-k`). Coche le point GAPS « certificat HTTPS par Caddy ».
@@ -55,6 +56,8 @@ Attendu :
    - [ ] Déconnexion puis reconnexion avec le code TOTP, puis avec un code de secours (il ne marche qu'une fois).
    - [ ] Page **Sécurité** : passkey ajoutée sur un appareil réel, connexion avec elle (coche « passkeys pas testées sur un appareil réel »). Une clé sans PIN doit être refusée.
    - [ ] `docker compose exec app node dist/cli/reset-mfa.js vous` puis reconnexion : l'inscription TOTP est redemandée.
+5. Page **Fournisseurs** : enregistrer la clé API Claude (`claude-api`). Ordre de repli par défaut : laisser vide (tous). Page **Dépôts** : vos auteurs autorisés valent votre login par défaut, rien à faire.
+   - [ ] La clé n'est jamais réaffichée ; `docker compose logs app` ne contient pas la clé.
 
 ## 3. Première revue (Claude, mode simple)
 Préparez une PR avec de vrais défauts, depuis votre PC :
@@ -92,42 +95,50 @@ Page **Dépôts** > `revuo-essai` > stratégie **agent**, puis `@revuo` sur la P
 - [ ] Remettre la stratégie **simple**.
 
 ### Abonnement Claude
-`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` sur le PC) dans `.env`, `PROVIDER_ORDER=claude-subscription,claude-api`, `docker compose up -d`, puis `@revuo`.
+Jeton de `claude setup-token` (sur le PC) enregistré sur la page **Fournisseurs** (« Claude (abonnement) »), ordre par défaut `claude-subscription claude-api`, puis `@revuo`.
 - [ ] Log `revue publiée` avec `provider: claude-subscription` ; coût affiché comme estimation.
-- [ ] Modèle par défaut `claude-sonnet-5-5` accepté (sinon fixer `CLAUDE_MODEL` et le noter). Coche le point GAPS « forme exacte du message `result` du Agent SDK ».
+- [ ] Modèle par défaut `claude-sonnet-5-5` accepté (sinon en choisir un autre sur la page **Fournisseurs** ou dans `CLAUDE_MODEL`, et le noter). Coche le point GAPS « forme exacte du message `result` du Agent SDK ».
 - Avant d'aller plus loin, relire les conditions d'Anthropic sur l'usage automatisé d'un jeton d'abonnement (point ouvert GAPS).
 
 ## 4. Chaque fournisseur, un par un
-Méthode : saisir la clé sur la page **Fournisseurs** (ou dans `.env` pour les modèles et URL), mettre dans **Dépôts** > `revuo-essai` > « Ordre des fournisseurs » le **seul** identifiant testé, puis commenter `@revuo` sur la PR. Le log `revue publiée` et l'historique doivent montrer ce fournisseur.
+Méthode : saisir la clé (et le modèle s'il le faut) sur la page **Fournisseurs**, mettre dans **Dépôts** > `revuo-essai` > « Ordre des fournisseurs » le **seul** identifiant testé, puis commenter `@revuo` sur la PR. Le log `revue publiée` et l'historique doivent montrer ce fournisseur.
 
-| Fournisseur | Identifiant | Ce qu'il faut | À vérifier en plus |
+| Fournisseur | Identifiant | Ce qu'il faut (page Fournisseurs) | À vérifier en plus |
 |---|---|---|---|
-| Claude API | `claude-api` | `ANTHROPIC_API_KEY` | fait à l'étape 3 |
-| Abonnement Claude | `claude-subscription` | `CLAUDE_CODE_OAUTH_TOKEN` | fait à l'étape 3 |
-| Mistral | `mistral` | `MISTRAL_API_KEY`, `MISTRAL_MODEL` facultatif | nom `mistral-large-latest` encore valide ; coût calculé seulement si tarifs fixés |
-| Gemini | `gemini` | `GEMINI_API_KEY` (offre gratuite) | nom `gemini-2.5-flash` encore valide ; réponse non vide malgré le raisonnement ; refaire avec `GEMINI_MODEL` d'un modèle « pro » pour voir le cas `MAX_TOKENS` |
-| OpenAI | `openai` | `OPENAI_API_KEY`, `OPENAI_MODEL` | `max_completion_tokens` accepté par le modèle choisi |
-| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | coût repris de `usage.cost` sans tarif fixé (page Usage) |
-| Ollama (facultatif) | `ollama` | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, tunnel | suivre [TUNNELS.md](TUNNELS.md) ; `num_ctx` ≥ 32 000 ; coût 0 |
-| vLLM ou compatible (facultatif) | `openai-compatible` | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL` | `max_tokens` accepté |
+| Claude API | `claude-api` | clé | fait à l'étape 3 |
+| Abonnement Claude | `claude-subscription` | jeton `claude setup-token` | fait à l'étape 3 |
+| Mistral | `mistral` | clé, modèle facultatif | nom `mistral-large-latest` encore valide ; coût calculé seulement si tarifs fixés (`MISTRAL_PRICE_*`) |
+| Gemini | `gemini` | clé (offre gratuite) | nom `gemini-2.5-flash` encore valide ; réponse non vide malgré le raisonnement ; refaire avec un modèle « pro » choisi sur le site pour voir le cas `MAX_TOKENS` |
+| OpenAI | `openai` | clé, modèle (obligatoire) | `max_completion_tokens` accepté par le modèle choisi |
+| OpenRouter | `openrouter` | clé, modèle (obligatoire) | coût repris de `usage.cost` sans tarif fixé (page Usage) |
+| Ollama (facultatif) | `ollama` | URL publique HTTPS, jeton ou en-têtes Access, modèle ; ou `OLLAMA_BASE_URL` dans `.env` pour une adresse interne | suivre [TUNNELS.md](TUNNELS.md) ; `num_ctx` ≥ 32 000 ; coût 0 |
+| vLLM ou compatible (facultatif) | `openai-compatible` | comme Ollama | `max_tokens` accepté |
+
+Changement de modèle sur le site :
+- [ ] choisir un autre modèle pour un fournisseur, `@revuo` : l'historique montre ce modèle ; vider le champ : retour au modèle de `.env`.
+
+URL saisie sur le site (si vous testez Ollama ou vLLM par un tunnel public) :
+- [ ] `http://…`, `https://localhost/v1`, `https://192.168.1.10/v1`, `https://100.x.y.z/v1` (Tailscale) sont refusés à l'enregistrement ;
+- [ ] un nom qui résout vers une adresse privée (ex. `https://localtest.me/v1`, qui pointe vers 127.0.0.1) est accepté à l'enregistrement mais la revue échoue avec `injoignable (EADDRNOTPUBLIC)`, et passe au fournisseur suivant ;
+- [ ] une URL publique avec les en-têtes Access : revue publiée ; les en-têtes ne sont jamais réaffichés.
 
 Pour chaque ligne :
 - [ ] revue publiée par ce fournisseur, JSON accepté (pas de repli en commentaire unique) ;
 - [ ] qualité notée de 1 à 5 dans le journal (GAPS « qualité hors Claude non évaluée ») ;
 - [ ] la clé saisie sur le site n'est jamais réaffichée ; `docker compose logs app | grep -iE 'sk-|AIza|Bearer'` ne renvoie rien.
 
-Fin de l'étape : vider l'ordre du dépôt (retour à `PROVIDER_ORDER`).
+Fin de l'étape : vider l'ordre du dépôt (retour à l'ordre par défaut de la page **Fournisseurs**).
 
 ## 5. Ordre de repli
-1. **Repli simple** : sur le site, enregistrer pour Mistral une clé volontairement fausse (`invalide`), puis ordre du dépôt `mistral,gemini`. `@revuo`.
+1. **Repli simple** : sur le site, enregistrer pour Mistral une clé volontairement fausse (`invalide-0000`), puis ordre du dépôt `mistral gemini`. `@revuo`.
    - [ ] Log d'échec de `mistral` puis `revue publiée` avec `provider: gemini`. Historique : Gemini.
    - [ ] Aucun détail d'erreur (clé, corps de réponse) dans le commentaire GitHub ni dans les logs.
 2. **Tout en échec** : ordre `mistral` seul (clé fausse). `@revuo`.
    - [ ] Commentaire « n'a pas pu répondre » dans la PR, détail seulement dans les logs, revue en échec dans l'historique.
-3. **Ordre global** : ordre du dépôt vidé, `PROVIDER_ORDER=gemini,claude-api` dans `.env`, `docker compose up -d`, nouveau commit.
-   - [ ] Revue par Gemini ; en retirant la clé Gemini du site et de `.env`, la suivante passe à `claude-api`.
-4. **Identifiant mal orthographié** : `PROVIDER_ORDER=gemni`, `docker compose up -d`.
-   - [ ] Le conteneur refuse de démarrer avec la liste des identifiants possibles (`docker compose logs app`). Remettre la bonne valeur.
+3. **Ordre par défaut** : ordre du dépôt vidé, ordre par défaut `gemini claude-api` sur la page **Fournisseurs**, nouveau commit.
+   - [ ] Revue par Gemini ; en retirant la clé Gemini du site, la suivante passe à `claude-api`.
+4. **Identifiant mal orthographié** : ordre `gemni` sur la page **Fournisseurs** ou **Dépôts**.
+   - [ ] Refusé avec la liste des identifiants possibles, rien n'est enregistré.
 5. Remettre la vraie clé Mistral (ou la supprimer).
 
 ## 6. Comptes, propriété et partages
@@ -141,7 +152,9 @@ Dans `.env` : `SIGNUP_MODE=approval`, puis `docker compose up -d`. Appelons B le
 3. **Sans identifiant** : B ouvre une PR sur son dépôt.
    - [ ] Revue en échec « aucun identifiant d'IA utilisable pour ce compte » : les clés de l'instance (`.env`) ne servent pas à B.
 4. **Identifiants propres** : B saisit sa clé (ou son jeton `claude setup-token`) dans **Fournisseurs**, puis `@revuo`.
-   - [ ] Revue publiée avec la clé de B ; B ne voit pas vos fournisseurs `.env`, ni Ollama ni API compatible.
+   - [ ] Revue publiée avec la clé de B ; B ne voit ni vos clés ni l'URL interne de `.env` (s'il y en a une).
+   - [ ] B choisit son propre modèle et son propre ordre par défaut : ils s'appliquent à ses dépôts, pas aux vôtres.
+   - [ ] (facultatif) B enregistre l'URL publique de son propre Ollama : ses revues l'utilisent ; une adresse privée est refusée.
    - [ ] B ne voit que son dépôt, son historique, ses coûts ; vous voyez tout.
 5. **Auteurs** : B ajoute un login dans les auteurs de son dépôt ; une PR de ce login est relue, celle d'un autre login ignorée.
 6. **Partage** : B retire sa clé. Vous, dans **Partages**, partagez vos identifiants avec B, limite 2 appels par mois.
