@@ -135,6 +135,20 @@ describe("sessions, CSRF, limitation de débit, en-têtes (WEB-02)", () => {
     expect((await b.get("/auth/github", { "x-forwarded-for": "10.0.0.1, 198.51.100.2" })).statusCode).toBe(302);
   });
 
+  it("derrière nginx sur l'hôte (passerelle Docker) : adresse du visiteur lue dans X-Forwarded-For ; ignorée d'une source publique", async () => {
+    const { app } = makeApp();
+    const hit = (remoteAddress: string, xff: string) =>
+      app.inject({ method: "GET", url: "/auth/github", remoteAddress, headers: { "x-forwarded-for": xff } }).then((r) => r.statusCode);
+    const codes: number[] = [];
+    for (let i = 0; i < 21; i++) codes.push(await hit("172.18.0.1", "203.0.113.50"));
+    expect(codes[20]).toBe(429);
+    expect(await hit("172.18.0.1", "198.51.100.60")).toBe(302); // autre visiteur, budget distinct
+    // Source publique (proxy non déclaré, ex. Cloudflare sans TRUST_PROXY) : l'en-tête n'est pas cru, l'adresse de la source compte.
+    const pub: number[] = [];
+    for (let i = 0; i < 21; i++) pub.push(await hit("104.16.0.1", `198.51.100.${i}`));
+    expect(pub[20]).toBe(429);
+  });
+
   it("un départ accepté n'est pas bloqué à son retour (budgets distincts)", async () => {
     const { app } = makeApp();
     const b = new Browser(app);
