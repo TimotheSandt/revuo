@@ -165,6 +165,11 @@ Si le domaine passe par Cloudflare en nuage orange, nginx peut présenter un **c
 - **Adresse réelle du visiteur.** Cloudflare la transmet dans `CF-Connecting-IP`. L'exemple la fait reprendre par nginx (`real_ip_header CF-Connecting-IP` et un `set_real_ip_from` par plage de Cloudflare, liste sur https://www.cloudflare.com/ips/ à recopier quand elle change), puis la passe à l'app dans `X-Forwarded-For`. L'app s'en sert pour limiter les tentatives de connexion (OAuth, 2FA) par visiteur et pour ses journaux ; sans ce réglage, tous les visiteurs auraient l'adresse d'un relais Cloudflare et se partageraient la même limite.
 - L'exemple remplace `X-Forwarded-For` au lieu de l'allonger : un en-tête inventé par le client n'atteint jamais l'app.
 - L'exemple utilise `http2 on;` (nginx 1.25.1 ou plus récent). Si `nginx -t` refuse cette ligne (nginx 1.24 d'Ubuntu 24.04), remplacez-la par `listen 443 ssl http2;` et `listen [::]:443 ssl http2;` ; à l'inverse, cette ancienne forme donne sur un nginx récent l'avertissement « the "listen ... http2" directive is deprecated », sans gravité.
+- **Erreur 525 (SSL handshake failed).** Cloudflare n'arrive pas à négocier TLS avec nginx. Pour voir la cause, ajoutez `error_log /var/log/nginx/revuo-error.log info;` dans le bloc 443, rechargez, rechargez la page, puis `sudo tail /var/log/nginx/revuo-error.log`.
+  - Si le journal montre `SSL_do_handshake() failed ... bad cipher` (vu avec nginx 1.28 et OpenSSL 3.5) : OpenSSL 3.5 préfère l'échange de clés post-quantique X25519MLKEM768. La négociation avec Cloudflare passe alors par une seconde tentative (HelloRetryRequest), et nginx rejette cette seconde tentative.
+  - Correctif : ajoutez `ssl_ecdh_curve X25519:prime256v1:secp384r1;` dans le bloc `http { }` de `/etc/nginx/nginx.conf`, à côté de `ssl_protocols`. Puis lancez `sudo nginx -t && sudo systemctl restart nginx`.
+  - La placer dans le bloc `server` de Revuo ne suffit pas quand d'autres sites partagent le port 443 : la poignée de main suit les réglages du serveur par défaut de ce port.
+  - Une fois le problème réglé, retirez la ligne `error_log … info`.
 - **Défis anti-bot.** Si `curl https://revuo.example.com/healthz` renvoie une page « Just a moment... » au lieu de `{"status":"ok"}`, Cloudflare impose un défi JavaScript. GitHub ne sait pas le résoudre : les webhooks seraient perdus et aucune revue ne partirait. À régler dans Cloudflare :
   - **Security > Bots** : désactivez **Bot Fight Mode**. Sur l'offre gratuite, une règle ne peut pas l'exclure pour un chemin ; c'est tout ou rien pour le domaine.
   - **Security > WAF > Custom rules** : créez une règle, action **Skip**, cochez tout ce qui est proposé (règles personnalisées restantes, limitation de débit, règles gérées, Security Level, Browser Integrity Check…), expression `(http.request.uri.path eq "/webhooks/github") or (http.request.uri.path eq "/healthz")`. Placez-la en premier.
@@ -253,6 +258,8 @@ Restaurer : `docker compose down`, puis dans le volume supprimer `/data/revuo.sq
 | `address already in use` sur le port 80 ou 443 | Un nginx ou Apache occupe les ports : variante « derrière un nginx existant » (étape 7), ou désactivez-le |
 | Boucle de redirections (`ERR_TOO_MANY_REDIRECTS`) | Cloudflare en SSL « Flexible » : passez en Full (strict) |
 | Webhook GitHub en 413 | nginx : `client_max_body_size 10m` manquant |
+| Cloudflare 525, `bad cipher` dans le journal de nginx | `ssl_ecdh_curve X25519:prime256v1:secp384r1;` dans le bloc `http` de `nginx.conf` (variante nginx, « Erreur 525 ») |
+| Page « Just a moment... » au lieu de `{"status":"ok"}` | Défi anti-bot de Cloudflare : Bot Fight Mode coupé et règle WAF Skip (variante nginx, « Défis anti-bot ») |
 
 ## Sécurité
 - Aucun secret dans les dépôts surveillés : tout est dans `deploy/.env` (droits 600) et la base chiffrée (AES-256-GCM).
