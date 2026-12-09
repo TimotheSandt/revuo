@@ -24,7 +24,7 @@ export const PROVIDER_TYPES: readonly ProviderType[] = [
     title: "Claude (abonnement)",
     description: "Votre abonnement Claude Pro ou Max, avec le jeton de `claude setup-token`. Consomme le quota de l'abonnement.",
     keyLabel: "Jeton (`claude setup-token`)",
-    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
   },
   {
     id: "claude-api",
@@ -32,7 +32,7 @@ export const PROVIDER_TYPES: readonly ProviderType[] = [
     description: "Clé API Anthropic, facturée à l'usage.",
     keyLabel: "Clé API Anthropic",
     keyUrl: "https://console.anthropic.com/settings/keys",
-    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
   },
   {
     id: "mistral",

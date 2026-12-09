@@ -17,7 +17,10 @@ describe("ajouter un fournisseur (PRV-09)", () => {
     expect(empty.body).toContain("Aucun fournisseur");
     expect(empty.body).toContain('href="/app/providers/new"');
     const form = await b.get("/app/providers/new?type=mistral");
-    expect(form.body).toContain('<datalist id="models-new">');
+    expect(form.body).toContain('<select id="m-new" name="model">');
+    expect(form.body).toContain('name="model_custom"');
+    const claude = (await b.get("/app/providers/new?type=claude-api")).body;
+    for (const m of ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]) expect(claude).toContain(`<option value="${m}">`);
     expect(form.body).toContain('value="mistral-large-latest"');
     const csrf = csrfOf(form.body);
     expect((await b.post("/app/providers/add", { _csrf: csrf, type: "inconnu", name: "x", key: "cle-mistral-123" })).statusCode).toBe(400);
@@ -95,7 +98,9 @@ describe("plusieurs fournisseurs du même type (PRV-10)", () => {
     expect(creds.providers(null, orders.defaultFor(null)).map((p) => p.id)).toEqual(["ollama", "ollama-2"]);
     // Page du second fournisseur, et réglage qui ne touche que lui.
     expect((await b.get("/app/providers/ollama-2")).body).toContain("gpu2.exemple.fr");
-    await b.post("/app/providers/ollama-2/model", { _csrf: csrf, model: "gpt-oss:20b" });
+    await b.post("/app/providers/ollama-2/model", { _csrf: csrf, model: "devstral", model_custom: "gpt-oss:20b" });
+    expect(secrets.get(instanceSecretName("ollama-2", "model"))).toBe("gpt-oss:20b"); // « Autre modèle » prime
+    expect((await b.get("/app/providers/ollama-2")).body).toContain('<option value="gpt-oss:20b" selected>');
     expect(secrets.get(instanceSecretName("ollama", "model"))).toBe("qwen3-coder");
     expect((await b.get("/app/providers/ollama-9")).statusCode).toBe(404);
     // Fournisseur par défaut : le premier de l'ordre.

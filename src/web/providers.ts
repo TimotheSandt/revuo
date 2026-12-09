@@ -145,14 +145,29 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     return { saved, inOrder, outside: saved ? ids.filter((id) => !inOrder.includes(id)) : [] };
   };
 
+  /**
+   * Choix du modèle : vraie liste déroulante (modèles connus du type, ou renvoyés par le fournisseur), et champ « Autre modèle »
+   * qui prime s'il est rempli. Un modèle enregistré absent de la liste y est ajouté pour rester sélectionné.
+   */
   const modelField = (i: Inst, value: string, suggestions: string[]) => {
     const def = env[i.p.modelVar];
+    const listed = value && !suggestions.includes(value) ? [value, ...suggestions] : suggestions;
+    const option = (v: string, label: string) => `<option value="${esc(v)}"${v === value ? " selected" : ""}>${esc(label)}</option>`;
     return (
-      `<label for="m-${i.id}">Modèle</label>` +
-      `<input id="m-${i.id}" name="model" list="models-${i.id}" maxlength="200" value="${esc(value)}" placeholder="${esc(def ?? "ex. " + (suggestions[0] ?? "nom-du-modele"))}" autocomplete="off">` +
-      `<datalist id="models-${i.id}">${suggestions.map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>` +
-      `<p class="hint">Choisissez dans la liste ou saisissez un autre nom.${def ? ` Vide = <code>${esc(def)}</code> (valeur par défaut).` : ""}</p>`
+      `<label for="m-${i.id}">Modèle</label><select id="m-${i.id}" name="model">` +
+      (def ? option("", `Par défaut (${def})`) : value ? "" : option("", "Choisissez un modèle")) +
+      listed.map((m) => option(m, m)).join("") +
+      `</select>` +
+      `<label for="mc-${i.id}">Autre modèle (facultatif, prime sur la liste)</label>` +
+      `<input id="mc-${i.id}" name="model_custom" maxlength="200" autocomplete="off" spellcheck="false" placeholder="nom exact du modèle chez le fournisseur">`
     );
+  };
+
+  /** Modèle soumis : « Autre modèle » s'il est rempli, sinon celui de la liste. */
+  const modelOfForm = (body: unknown) => {
+    const b = body as { model?: unknown; model_custom?: unknown };
+    const custom = typeof b.model_custom === "string" ? b.model_custom.trim() : "";
+    return custom || (typeof b.model === "string" ? b.model.trim() : "");
   };
 
   const suggestionsFor = (req: AuthedRequest, i: Inst) => {
@@ -264,7 +279,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
           `<label for="headers">En-têtes d'authentification en JSON (facultatif)</label>` +
           `<input id="headers" name="headers" type="password" autocomplete="off" maxlength="4000" placeholder='{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}'>`
         : "") +
-      modelField(i, f("model") || env[p.modelVar] || t.models[0] || "", t.models) +
+      modelField(i, f("model"), t.models) +
       `<div class="actions"><button type="submit">Ajouter</button><a class="button secondary" href="/app/providers">Annuler</a></div></form></div>`
     );
   };
@@ -347,7 +362,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const str = (k: string) => (typeof body[k] === "string" ? (body[k] as string).trim() : "");
     const p = known(str("type"));
     if (!p) return render(reply, "Ajouter un fournisseur", newPage(r, undefined, error("Type de fournisseur inconnu.")), req, { status: 400 });
-    const form = { name: str("name"), url: str("url"), model: str("model") };
+    const form = { name: str("name"), url: str("url"), model: modelOfForm(body) };
     const fail = (msg: string) => render(reply, "Ajouter un fournisseur", newPage(r, p.id, error(msg), form), req, { status: 400 });
     if (!NAME.test(form.name)) return fail("Nom : 1 à 60 caractères.");
     const key = str("key");
@@ -453,7 +468,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     return show(req, reply, `<p class="ok">Fournisseur « ${esc(name)} » supprimé.${leftover}</p>`);
   });
   route("/model", (req, reply, i) => {
-    const model = String((req.body as { model?: unknown }).model ?? "").trim();
+    const model = modelOfForm(req.body);
     if (model && !MODEL.test(model)) return showEdit(req, reply, i, error("Modèle : lettres, chiffres et ._:/@+- seulement, 200 caractères au plus."), 400);
     if (model) deps.secrets.set(secretFor(req, i.id, "model"), model);
     else deps.secrets.delete(secretFor(req, i.id, "model"));
