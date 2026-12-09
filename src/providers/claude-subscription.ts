@@ -1,16 +1,14 @@
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { mkdirSync } from "node:fs";
+import { sdkModelAndUsage, type SdkResultUsage } from "./sdk-usage.js";
 import { ProviderError, type CompleteRequest, type CompleteResult, type Provider } from "./types.js";
 
 /** Sous-ensemble du message de résultat du SDK utilisé ici. */
-interface ResultMessage {
+interface ResultMessage extends SdkResultUsage {
   type: "result";
   subtype: string;
   result?: string;
   is_error?: boolean;
-  total_cost_usd?: number;
-  usage?: { input_tokens?: number; output_tokens?: number };
-  modelUsage?: Record<string, unknown>;
 }
 
 export type QueryFn = (params: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown>;
@@ -67,15 +65,7 @@ export class ClaudeSubscriptionProvider implements Provider {
     if (result.subtype !== "success" || result.is_error) {
       throw new ProviderError(this.id, `échec (${result.subtype}) : ${String(result.result ?? "").slice(0, 300)}`);
     }
-    return {
-      text: result.result ?? "",
-      model: Object.keys(result.modelUsage ?? {})[0] ?? this.o.model,
-      usage: {
-        inputTokens: result.usage?.input_tokens ?? 0,
-        outputTokens: result.usage?.output_tokens ?? 0,
-        // Abonnement : pas de facturation à l'usage, le coût API équivalent n'est qu'indicatif.
-        costUsd: result.total_cost_usd ?? null,
-      },
-    };
+    // Abonnement : pas de facturation à l'usage, le coût calculé par le SDK est l'équivalent API, indicatif.
+    return { text: result.result ?? "", ...sdkModelAndUsage(result, this.o.model) };
   }
 }

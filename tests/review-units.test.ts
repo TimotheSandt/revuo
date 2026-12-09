@@ -3,6 +3,7 @@ import { annotateDiff, commentableLines, parseDiff } from "../src/review/diff.js
 import { userPrompt } from "../src/review/prompt.js";
 import { KeyedQueue } from "../src/review/queue.js";
 import { planPublication, MAX_INLINE } from "../src/review/publish.js";
+import { sdkModelAndUsage } from "../src/providers/sdk-usage.js";
 import { parseReviewOutput } from "../src/review/schema.js";
 import { openDb } from "../src/db/index.js";
 import { ReviewStore } from "../src/review/store.js";
@@ -76,6 +77,30 @@ describe("parseReviewOutput", () => {
     expect(() => parseReviewOutput("pas de json")).toThrow(/sans JSON/);
     expect(() => parseReviewOutput("{oups}")).toThrow(/illisible/);
     expect(() => parseReviewOutput('{"findings":[]}')).toThrow(/non conforme/);
+  });
+  it("tolère null et les champs facultatifs mal remplis (réponse réelle de Haiku)", () => {
+    const raw = {
+      summary: "s",
+      verdict: "Request_Changes",
+      findings: [
+        { path: "a.ts", line: "3", severity: "HIGH", title: "t", body: "b", suggestion: null },
+        { path: "b.ts", line: 4, severity: null, title: "", body: "Corps seul\nsuite", suggestion: "  " },
+        { path: "c.ts", line: 5, severity: "constructor", title: "Titre seul" },
+        { path: "d.ts", line: null, title: "sans ligne", body: "b" },
+        "pas un objet",
+      ],
+    };
+    const out = parseReviewOutput(JSON.stringify(raw));
+    expect(out.verdict).toBe("request_changes");
+    expect(out.findings).toEqual([
+      { path: "a.ts", line: 3, severity: "major", title: "t", body: "b" },
+      { path: "b.ts", line: 4, severity: "minor", title: "Corps seul", body: "Corps seul\nsuite" },
+      { path: "c.ts", line: 5, severity: "minor", title: "Titre seul", body: "Titre seul" },
+    ]);
+    expect(out.dropped).toHaveLength(2);
+    expect(out.dropped![0]).toMatch(/^findings\.3 : line/);
+    expect(parseReviewOutput('{"summary":"s","verdict":null,"findings":null}')).toEqual({ summary: "s", verdict: "comment", findings: [] });
+    expect(parseReviewOutput(JSON.stringify({ findings: [{ path: "a", line: 1, title: "t", body: "b" }] })).summary).toMatch(/pas fourni de résumé/);
   });
 });
 
@@ -196,5 +221,18 @@ describe("migrations : base d'une branche du jalon 3 antérieure à l'intégrati
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("sdkModelAndUsage", () => {
+  it("choisit le modèle demandé, sinon celui qui a le plus produit, et ajoute le cache", () => {
+    const mu = { "claude-haiku-5-5": { outputTokens: 10 }, "claude-sonnet-5-5-20261001": { outputTokens: 500 } };
+    expect(sdkModelAndUsage({ modelUsage: mu }, "claude-sonnet-5-5").model).toBe("claude-sonnet-5-5-20261001");
+    expect(sdkModelAndUsage({ modelUsage: mu }, "sonnet").model).toBe("claude-sonnet-5-5-20261001");
+    expect(sdkModelAndUsage({ modelUsage: mu }, "claude-opus-5-5").model).toBe("claude-sonnet-5-5-20261001");
+    expect(sdkModelAndUsage({}, "m")).toEqual({ model: "m", usage: { inputTokens: 0, outputTokens: 0, costUsd: null } });
+    // modelUsage partiel (sortie seule) : l'entrée vient de `usage`.
+    expect(sdkModelAndUsage({ modelUsage: mu, usage: { input_tokens: 2, cache_read_input_tokens: 98 } }, "m").usage).toEqual({ inputTokens: 100, outputTokens: 510, costUsd: null });
+    expect(sdkModelAndUsage({ usage: { input_tokens: 2, cache_read_input_tokens: 5, cache_creation_input_tokens: 7, output_tokens: 3 } }, "m").usage).toEqual({ inputTokens: 14, outputTokens: 3, costUsd: null });
   });
 });

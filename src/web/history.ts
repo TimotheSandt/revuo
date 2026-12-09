@@ -1,12 +1,19 @@
 import type { FastifyInstance } from "fastify";
 import { ReviewStore, type ReviewRow, type UsageRow } from "../review/store.js";
-import { esc } from "./html.js";
+import { csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
 
 const PAGE = 50;
 const STATUS_LABEL: Record<string, string> = { done: '<span class="ok">publiée</span>', failed: '<span class="error">échec</span>', running: '<span class="muted">en cours</span>' };
 const n = (x: number | null | undefined) => (x ?? 0).toLocaleString("fr-FR");
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${x.toFixed(x < 1 ? 4 : 2)} $`);
+/** Abonnement Claude : pas de facturation à l'usage, le coût enregistré est l'équivalent API calculé par le SDK. */
+// Fournisseurs supplémentaires du même type compris (`claude-subscription-2`…).
+const isSubscription = (provider: string | null | undefined) => /^claude-(agent-)?subscription(-\d+)?$/.test(provider ?? "");
+const cost = (r: { provider: string | null; costUsd: number | null }) =>
+  isSubscription(r.provider) && r.costUsd !== null
+    ? `<span title="Abonnement : non facturé à l'usage. Coût équivalent si l'appel avait été payé avec une clé API.">≈ ${usd(r.costUsd)} (équiv. API)</span>`
+    : usd(r.costUsd);
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 function reviewTable(rows: ReviewRow[]): string {
@@ -19,7 +26,7 @@ function reviewTable(rows: ReviewRow[]): string {
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
           `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td>` +
-          `<td>${esc(r.provider ?? "")}</td><td class="num">${usd(r.costUsd)}</td></tr>`,
+          `<td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
     `</tbody></table></div>`
@@ -36,7 +43,7 @@ function reviewList(rows: ReviewRow[]): string {
       .map(
         (r) =>
           `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
-          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${usd(r.costUsd)}</div></div>` +
+          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${cost(r)}</div></div>` +
           `${st[r.status] ?? `<span class="badge">${esc(r.status)}</span>`}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
       )
       .join("") +
@@ -122,15 +129,22 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     if (!r) return render(reply, "Revue introuvable", `<p><a href="/app/reviews">← Historique</a></p>`, req, { status: 404 });
     const sev: Record<string, number> = { critical: 0, major: 1, minor: 2, nit: 3 };
     const findings = [...r.findings].sort((a, b) => (sev[a.severity] ?? 9) - (sev[b.severity] ?? 9));
+    const slug = deps.secrets.get("github_app_slug");
+    const rerun =
+      deps.rerunReview && ctx.canSeeRepo(req, r.repo)
+        ? `<form method="post" action="/app/reviews/${r.id}/rerun" class="inline">${csrfField((req as AuthedRequest).session.csrf)}` +
+          `<button type="submit"${r.status === "failed" ? "" : ' class="secondary"'} title="Revue de l'état actuel de la PR, même si ce commit a déjà été relu">Relancer la revue</button></form>`
+        : "";
     const body =
       `<p><a href="/app/reviews">← Historique</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">${esc(r.repo)} #${r.prNumber} sur GitHub</a></p>` +
+      (rerun ? `<p>${rerun}${slug ? ` <span class="hint">ou, sur GitHub, commentez <code>@${esc(slug)} review</code> dans la PR</span>` : ""}</p>` : "") +
       `<div class="card table-card"><table><tr><th>Type</th><td>${r.kind === "question" ? "réponse à une mention" : "revue"} (${esc(r.trigger)})</td></tr>` +
       `<tr><th>Statut</th><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td></tr>` +
       `<tr><th>Commit</th><td><code>${esc(r.headSha.slice(0, 12))}</code></td></tr>` +
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
       `<tr><th>Fournisseur</th><td>${esc(r.provider ?? "—")} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
-      `<tr><th>Coût</th><td>${usd(r.costUsd)}</td></tr></table></div>` +
+      `<tr><th>Coût</th><td>${cost(r)}</td></tr></table></div>` +
       (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length
@@ -141,6 +155,21 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
           `</tbody></table></div>`
         : "");
     return render(reply, `Revue #${r.id}`, body, req);
+  });
+
+  app.post("/app/reviews/:id/rerun", { preHandler: ctx.requireAuth }, async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const r = Number.isSafeInteger(id) && id > 0 ? store.get(id, ctx.scopeOf(req)) : undefined;
+    if (!r || !deps.rerunReview || !ctx.canSeeRepo(req, r.repo)) {
+      return render(reply, "Revue introuvable", `<p><a href="/app/reviews">← Historique</a></p>`, req, { status: 404 });
+    }
+    const outcome = deps.rerunReview(r.repo, r.prNumber, (req as AuthedRequest).session.login);
+    const back = `<p><a href="/app/reviews?${new URLSearchParams({ repo: r.repo })}">← Revues de ${esc(r.repo)}</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">PR #${r.prNumber} sur GitHub</a></p>`;
+    if (outcome === "queued") {
+      return render(reply, "Revue relancée", `<p class="ok">La demande de revue de ${esc(r.repo)} #${r.prNumber} est en file. Sa publication sur GitHub dépend de la réussite de la revue ; en cas d'échec, le détail est dans l'historique ou dans les journaux du serveur.</p>${back}`, req);
+    }
+    const why = outcome === "disabled" ? "la revue est désactivée pour ce dépôt (page Dépôts)" : "l'app GitHub n'est plus installée sur ce compte";
+    return render(reply, "Revue non relancée", `<p class="error">Impossible de relancer : ${why}.</p>${back}`, req, { status: 409 });
   });
 
   const PERIODS: Record<string, [string, number | undefined]> = { "7": ["7 jours", 7], "30": ["30 jours", 30], "90": ["90 jours", 90], all: ["Tout", undefined] };
