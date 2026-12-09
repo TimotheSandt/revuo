@@ -97,7 +97,7 @@ export async function enroll(b: Browser, clock: { t: number }, opts: { login?: b
   const page = await b.get("/login/2fa/setup");
   const secret = secretOf(page.body);
   const r = await b.post("/login/2fa/setup", { _csrf: csrfOf(page.body), code: totpNow(secret, clock.t) });
-  const codes = [...r.body.matchAll(/\b([a-z2-7]{4}(?:-[a-z2-7]{4}){3})\b/g)].map((m) => m[1]!);
+  const codes = [...new Set([...r.body.matchAll(/\b([a-z2-7]{4}(?:-[a-z2-7]{4}){3})\b/g)].map((m) => m[1]!))];
   return { secret, codes, response: r };
 }
 

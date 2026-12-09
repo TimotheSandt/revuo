@@ -96,6 +96,30 @@ describe("sessions, CSRF, limitation de débit, en-têtes (WEB-02)", () => {
     void secret;
   });
 
+  it("télécharge les codes de secours en fichier, seulement des codes inutilisés du compte", async () => {
+    const { app, clock } = makeApp();
+    const b = new Browser(app);
+    const { codes, response } = await enroll(b, clock);
+    expect(codes).toHaveLength(10);
+    expect(response.body).toContain('action="/app/security/backup-codes/download"');
+    const csrf = csrfOf(response.body);
+    const r = await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: codes.join(" ") });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-disposition"]).toBe('attachment; filename="revuo-codes-secours.txt"');
+    expect(String(r.headers["content-type"])).toMatch(/^text\/plain/);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    for (const c of codes) expect(r.body).toContain(c);
+    // Texte arbitraire, code inventé ou sans jeton CSRF : refusé.
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: "<script>x</script>" })).statusCode).toBe(400);
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: `${codes[0]} aaaa-bbbb-cccc-dddd` })).statusCode).toBe(400);
+    expect((await b.post("/app/security/backup-codes/download", { codes: codes.join(" ") })).statusCode).toBe(403);
+    // Un code consommé ne peut plus être téléchargé.
+    const security = await b.get("/app/security");
+    const regen = await b.post("/app/security/backup-codes", { _csrf: csrfOf(security.body) });
+    expect(regen.body).toContain('action="/app/security/backup-codes/download"');
+    expect((await b.post("/app/security/backup-codes/download", { _csrf: csrf, codes: codes.join(" ") })).statusCode).toBe(400);
+  });
+
   it("explique le refus quand un proxy masque l'origine (Origin: null)", async () => {
     const { app, clock } = makeApp();
     const b = new Browser(app);
