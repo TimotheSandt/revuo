@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildManifest } from "../src/github/manifest.js";
 import { Browser, csrfOf, enroll, makeApp, oauthLogin, PUBLIC_URL, secretOf, SoftAuthenticator, totpNow, wrongCode } from "./web-helpers.js";
@@ -93,6 +94,27 @@ describe("sessions, CSRF, limitation de débit, en-têtes (WEB-02)", () => {
     expect((await b.post("/app/security/backup-codes", { _csrf: csrf }, { origin: "https://evil.example" })).statusCode).toBe(403);
     expect((await b.post("/app/security/backup-codes", { _csrf: csrf }, { origin: PUBLIC_URL })).statusCode).toBe(200);
     void secret;
+  });
+
+  it("explique le refus quand un proxy masque l'origine (Origin: null)", async () => {
+    const { app, clock } = makeApp();
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/security")).body);
+    const r = await b.post("/app/security/backup-codes", { _csrf: csrf }, { origin: "null" });
+    expect(r.statusCode).toBe(403);
+    expect(r.body).toContain("Referrer-Policy: no-referrer");
+  });
+
+  it("pose Referrer-Policy same-origin, et aucun exemple de proxy ne la remplace par no-referrer", async () => {
+    const { app } = makeApp();
+    const r = await new Browser(app).get("/login");
+    expect(r.headers["referrer-policy"]).toBe("same-origin");
+    // Avec no-referrer, le navigateur envoie « Origin: null » sur les formulaires et la vérification CSRF échoue.
+    for (const f of ["deploy/Caddyfile", "deploy/nginx/revuo.conf", "deploy/nginx/revuo-cloudflare.conf"]) {
+      const active = readFileSync(f, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+      expect(active, f).not.toMatch(/referrer-policy/i);
+    }
   });
 
   it("la déconnexion détruit la session", async () => {

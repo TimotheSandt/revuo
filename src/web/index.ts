@@ -145,11 +145,26 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     return token !== "" && safeEqual(token, session.csrf);
   };
 
+  /** Réponse au refus CSRF. « Origin: null » vient presque toujours d'un proxy qui ajoute « Referrer-Policy: no-referrer ». */
+  const refuseCsrf = (req: FastifyRequest, reply: FastifyReply) => {
+    if (req.headers.origin === "null") {
+      req.log.warn("requête refusée : Origin null, un proxy ajoute sans doute Referrer-Policy: no-referrer");
+      return reply
+        .code(403)
+        .type("text/plain")
+        .send(
+          "Jeton CSRF invalide : le navigateur a masqué l'origine de la requête (Origin: null). " +
+            "Un proxy ajoute probablement l'en-tête « Referrer-Policy: no-referrer » : retirez-le, Revuo pose déjà « same-origin ».",
+        );
+    }
+    return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+  };
+
   const guard = (needMfa: boolean, needAdmin = false) => async (req: FastifyRequest, reply: FastifyReply) => {
     const s = sessionOf(req);
     if (!s) return reply.redirect("/login");
     if (needMfa && !s.session.mfaOk) return reply.redirect("/login/2fa");
-    if (!checkCsrf(req, s.session)) return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+    if (!checkCsrf(req, s.session)) return refuseCsrf(req, reply);
     (req as AuthedRequest).session = s.session;
     (req as AuthedRequest).sessionId = s.id;
     (req as AuthedRequest).user = s.user;
@@ -282,7 +297,7 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
   app.post("/logout", async (req, reply) => {
     const s = sessionOf(req);
     if (s) {
-      if (!checkCsrf(req, s.session)) return reply.code(403).type("text/plain").send("Jeton CSRF invalide");
+      if (!checkCsrf(req, s.session)) return refuseCsrf(req, reply);
       sessions.destroy(s.id);
     }
     void reply.clearCookie(SESSION_COOKIE, { path: "/" });
