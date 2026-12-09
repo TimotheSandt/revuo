@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { isProviderId, PROVIDER_IDS } from "../providers/index.js";
+import { PROVIDER_IDS } from "../providers/index.js";
 import { AuthorStore } from "../accounts/authors.js";
-import { globalSettings, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
+import { globalSettings, REST_OF_DEFAULT, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
 import { badge, csrfField, esc, toggleForm } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
-import { providerName } from "./providers.js";
+import { knownProviderIds, providerName } from "./providers.js";
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -25,7 +25,7 @@ const list = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolea
 const spaced = (s: string) => s.split(/\s+/).filter(Boolean);
 
 /** Valide le formulaire ; retourne les surcharges ou la liste des erreurs. Champ vide = valeur globale. */
-export function parseRepoForm(body: Record<string, unknown>): { overrides?: RepoOverrides; errors: string[] } {
+export function parseRepoForm(body: Record<string, unknown>, known: readonly string[] = PROVIDER_IDS): { overrides?: RepoOverrides; errors: string[] } {
   const str = (k: string) => (typeof body[k] === "string" ? (body[k] as string) : "").trim();
   const errors: string[] = [];
   const authors = list(str("allowed_authors").toLowerCase());
@@ -40,8 +40,11 @@ export function parseRepoForm(body: Record<string, unknown>): { overrides?: Repo
   if (pm !== "" && pm !== "comment" && pm !== "request-changes") errors.push("Mode de publication invalide.");
   const rs = str("review_strategy");
   if (rs !== "" && rs !== "simple" && rs !== "agent") errors.push("Mode de revue invalide.");
-  const order = list(str("provider_order").toLowerCase());
-  if (order.some((id) => !isProviderId(id))) errors.push(`Fournisseurs : identifiants possibles ${PROVIDER_IDS.join(", ")}.`);
+  // Ordre saisi (avancé), sinon fournisseur choisi dans la liste, suivi de l'ordre du compte (`*`) si le repli est coché.
+  const main = str("provider_main").toLowerCase();
+  let order = list(str("provider_order").toLowerCase());
+  if (!order.length && main) order = body.provider_fallback === "on" ? [main, REST_OF_DEFAULT] : [main];
+  if (order.some((id) => id !== REST_OF_DEFAULT && !known.includes(id))) errors.push(`Fournisseurs : identifiants possibles ${known.join(", ")} (et * pour la suite de l'ordre du compte).`);
   else if (new Set(order).size !== order.length) errors.push("Fournisseurs : chaque identifiant une seule fois.");
   if (errors.length) return { errors };
   return {
@@ -239,6 +242,35 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     return OWNER.test(owner) && NAME.test(name) ? `${owner}/${name}` : undefined;
   };
 
+  /**
+   * PRV-10 : fournisseur du dépôt. Liste des fournisseurs configurés du compte propriétaire ; le choix d'un fournisseur
+   * s'enregistre `[id, "*"]` (repli sur l'ordre du compte) ou `[id]`. Un autre ordre se saisit dans « Ordre personnalisé ».
+   */
+  const providerFields = (repo: string, o: RepoOverrides | undefined, form?: Record<string, unknown>) => {
+    const owner = ownerOf(repo);
+    const known = knownProviderIds(ctx, owner);
+    const configured = new Set(ctx.credentials.providers(owner, known).map((p) => p.id));
+    const accountOrder = ctx.orders.defaultFor(owner).filter((id) => configured.has(id));
+    const saved = o?.providerOrder ?? null;
+    const simple = saved && (saved.length === 1 || (saved.length === 2 && saved[1] === REST_OF_DEFAULT)) && saved[0] !== REST_OF_DEFAULT;
+    const str = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
+    const main = form ? (str("provider_main") ?? "") : simple ? saved[0]! : "";
+    const fallback = form ? form.provider_fallback === "on" : simple ? saved.length === 2 : true;
+    const custom = form ? (str("provider_order") ?? "") : saved && !simple ? saved.join(" ") : "";
+    const label = (id: string) => `${providerName(ctx, owner, id)} (${id})`;
+    const options = [...configured].map((id) => `<option value="${esc(id)}"${id === main ? " selected" : ""}>${esc(label(id))}</option>`).join("");
+    return (
+      `<label for="provider_main">Fournisseur d'IA</label><select id="provider_main" name="provider_main">` +
+      `<option value="">Par défaut du compte${accountOrder[0] ? ` : ${esc(label(accountOrder[0]))}` : " (aucun configuré)"}</option>${options}</select>` +
+      `<label class="check"><input type="checkbox" name="provider_fallback"${fallback ? " checked" : ""}> En cas d'échec, essayer ensuite les autres fournisseurs du compte (ordre de repli)</label>` +
+      `<details${custom ? " open" : ""}><summary>Ordre personnalisé</summary>` +
+      `<label for="provider_order">Identifiants séparés par des espaces ou des virgules ; <code>*</code> = la suite de l'ordre du compte. Prime sur la liste ci-dessus.</label>` +
+      `<input id="provider_order" name="provider_order" size="60" value="${esc(custom)}" placeholder="${esc(accountOrder.join(" "))}">` +
+      `<p class="hint">Identifiants : ${known.map((id) => `<code>${esc(id)}</code>${configured.has(id) ? ` (${esc(providerName(ctx, owner, id))})` : " (non configuré)"}`).join(", ")}. ` +
+      `Un fournisseur non configuré est sauté.</p></details>`
+    );
+  };
+
   /** `form` : valeurs soumises, réaffichées telles quelles après une erreur de validation. */
   const editPage = (
     req: FastifyRequest,
@@ -253,8 +285,6 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const gs = defaultsFor(ownerOf(repo));
     const raw = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
     const v = (x: string | null | undefined, k?: string) => esc((k && form ? raw(k) : x) ?? "");
-    // Fournisseurs utilisables maintenant (clé, modèle et URL présents), quel que soit l'ordre.
-    const configured = ctx.credentials.providers(ctx.ownership.ownerOfRepo(repo) ?? null, PROVIDER_IDS).map((p) => p.id);
     const opt = (val: string, label: string, cur: string) => `<option value="${val}"${val === cur ? " selected" : ""}>${esc(label)}</option>`;
     const body =
       notice +
@@ -280,10 +310,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       opt("simple", STRATEGY_LABELS.simple, (form ? raw("review_strategy") : o?.reviewStrategy) ?? "") +
       opt("agent", STRATEGY_LABELS.agent, (form ? raw("review_strategy") : o?.reviewStrategy) ?? "") +
       `</select><p class="muted">Le mode agent exige un identifiant Claude (abonnement ou clé API) ; sinon, ou en cas d'échec, la revue repasse en mode simple.</p>` +
-      `<label for="provider_order">Ordre des fournisseurs (repli sur le suivant en cas d'échec), séparés par des espaces ou des virgules</label>` +
-      `<input id="provider_order" name="provider_order" size="60" value="${v(o?.providerOrder?.join(" "), "provider_order")}" placeholder="${esc(gs.providerOrder.join(" "))}">` +
-      `<p class="hint">Identifiants : ${PROVIDER_IDS.map((id) => `<code>${id}</code>${configured.includes(id) ? ` (${esc(providerName(ctx, ownerOf(repo), id))})` : " (non configuré)"}`).join(", ")}. ` +
-      `Un fournisseur non configuré est sauté.</p>` +
+      providerFields(repo, o, form) +
       `<div class="actions"><button type="submit">Enregistrer</button></div></form>` +
       (o
         ? `<form method="post" action="/app/repos/${esc(repo)}/reset" class="actions">${csrfField(csrf)}<button type="submit" class="secondary">Revenir aux valeurs globales</button>` +
@@ -303,7 +330,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const repo = repoOf(req);
     if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
     const body = req.body as Record<string, unknown>;
-    const { overrides, errors } = parseRepoForm(body);
+    const { overrides, errors } = parseRepoForm(body, knownProviderIds(ctx, ownerOf(repo)));
     if (!overrides) return editPage(req, reply, repo, store.get(repo), `<p class="error">${errors.map(esc).join("<br>")}</p>`, 400, body);
     store.save(repo, overrides);
     req.log.info({ repo, login: (req as AuthedRequest).session.login }, "réglages du dépôt enregistrés");

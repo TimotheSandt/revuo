@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { instanceSecretName, PROVIDER_ITEMS, type ProviderItem, userSecretName } from "../accounts/credentials.js";
+import { implicitOrder, INSTANCE_ID as INSTANCE_ID_RE, instanceType, newInstanceId, storedInstanceIds } from "../accounts/provider-instances.js";
 import { providerType, PROVIDER_TYPES } from "../providers/catalog.js";
-import { isProviderId, KNOWN_PROVIDERS, PROVIDER_IDS } from "../providers/index.js";
+import { isProviderId, KNOWN_PROVIDERS, PROVIDER_IDS, type ProviderId } from "../providers/index.js";
 import { publicUrlProblem } from "../providers/public-fetch.js";
 import { badge, csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
@@ -20,7 +21,13 @@ export const ownerSecretName = (ctx: WebContext, ownerId: number | null, provide
 
 /** Nom affiché d'un fournisseur : le nom libre donné à l'ajout, sinon le nom de son type. */
 export function providerName(ctx: WebContext, ownerId: number | null, providerId: string): string {
-  return ctx.deps.secrets.get(ownerSecretName(ctx, ownerId, providerId, "name")) ?? providerType(providerId)?.title ?? providerId;
+  const type = instanceType(ctx.deps.secrets, (id) => ownerSecretName(ctx, ownerId, id, "type"), providerId);
+  return ctx.deps.secrets.get(ownerSecretName(ctx, ownerId, providerId, "name")) ?? (type && providerType(type)?.title) ?? providerId;
+}
+
+/** Identifiants de fournisseurs valides pour un compte (null = instance) : les types, et ses fournisseurs supplémentaires (PRV-10). */
+export function knownProviderIds(ctx: WebContext, ownerId: number | null): string[] {
+  return implicitOrder(ctx.deps.db, ctx.credentials.usesInstance(ownerId) ? null : ownerId);
 }
 
 /** Nom libre : 1 à 60 caractères imprimables. */
@@ -57,9 +64,9 @@ export function parseHeaders(raw: string): { headers?: Record<string, string>; e
 }
 
 /** Ordre saisi : identifiants séparés par des espaces ou des virgules ; vide = ordre implicite. */
-export function parseOrder(raw: string): { order?: string[] | null; error?: string } {
+export function parseOrder(raw: string, known: readonly string[] = PROVIDER_IDS): { order?: string[] | null; error?: string } {
   const ids = raw.toLowerCase().split(/[\s,]+/).filter(Boolean);
-  if (ids.some((id) => !isProviderId(id))) return { error: `Ordre : identifiants possibles ${PROVIDER_IDS.join(", ")}.` };
+  if (ids.some((id) => !known.includes(id))) return { error: `Ordre : identifiants possibles ${known.join(", ")}.` };
   if (new Set(ids).size !== ids.length) return { error: "Ordre : chaque identifiant une seule fois." };
   return { order: ids.length ? ids : null };
 }
@@ -74,15 +81,23 @@ const hostOf = (u: string) => {
 };
 
 type Known = (typeof KNOWN_PROVIDERS)[number];
-const known = (id: string): Known | undefined => KNOWN_PROVIDERS.find((p) => p.id === id);
+const known = (type: string): Known | undefined => KNOWN_PROVIDERS.find((p) => p.id === type);
 /** Clé facultative (serveur sans authentification). */
 const keyOptional = (p: Known) => "keyOptional" in p;
 const urlVarOf = (p: Known) => ("urlVar" in p ? p.urlVar : undefined);
 
+/** Fournisseur du compte : identifiant propre (PRV-10) et description de son type. */
+interface Inst {
+  id: string;
+  type: ProviderId;
+  p: Known;
+}
+
 /**
- * WEB-09 / PRV-09 : fournisseurs du compte (de l'instance pour un administrateur). Un fournisseur est « ajouté » dès qu'il a
- * un nom, une clé, un modèle ou une URL sur le site (ou, pour un administrateur, une URL interne dans `.env`) ; la page
- * « Ajouter un fournisseur » propose les types pas encore ajoutés. Une clé n'est jamais réaffichée.
+ * WEB-09 / PRV-09 / PRV-10 : fournisseurs du compte (de l'instance pour un administrateur). Plusieurs fournisseurs d'un même
+ * type peuvent être ajoutés : le premier porte l'identifiant du type, les suivants `<type>-2`… Un fournisseur est « ajouté »
+ * dès qu'il a un réglage sur le site (ou, pour un administrateur, une URL interne dans `.env`). Une clé n'est jamais réaffichée.
+ * Le fournisseur par défaut est le premier de l'ordre de repli.
  */
 export function registerProviderPages(app: FastifyInstance, ctx: WebContext): void {
   const { deps, render } = ctx;
@@ -91,109 +106,119 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
   const fetched = new Map<string, { at: number; models: string[] }>();
   const now = deps.now ?? Date.now;
 
+  const ownerOf = (req: AuthedRequest) => (req.user.role === "admin" ? null : req.user.id);
   const scopeKey = (req: AuthedRequest, id: string) => `${req.user.role === "admin" ? "instance" : req.user.id}:${id}`;
   const get = (req: AuthedRequest, id: string, item: ProviderItem) => deps.secrets.get(secretFor(req, id, item));
-  const envUrl = (req: AuthedRequest, p: Known) => {
-    const v = urlVarOf(p);
-    return v && req.user.role === "admin" ? env[v] : undefined;
+  /** URL interne de `.env` : administrateurs seulement, et pour le premier fournisseur du type seulement. */
+  const envUrl = (req: AuthedRequest, i: Inst) => {
+    const v = urlVarOf(i.p);
+    return v && i.id === i.type && req.user.role === "admin" ? env[v] : undefined;
   };
-  const isAdded = (req: AuthedRequest, p: Known) =>
-    (["name", "key", "model", "url"] as const).some((item) => get(req, p.id, item) !== undefined) || envUrl(req, p) !== undefined;
-  const added = (req: AuthedRequest) => KNOWN_PROVIDERS.filter((p) => isAdded(req, p));
-  const nameOf = (req: AuthedRequest, id: string) => get(req, id, "name") ?? providerType(id)?.title ?? id;
-  const modelOf = (req: AuthedRequest, p: Known) => get(req, p.id, "model") ?? env[p.modelVar];
-  const ownerOf = (req: AuthedRequest) => (req.user.role === "admin" ? null : req.user.id);
+  const inst = (req: AuthedRequest, id: string): Inst | undefined => {
+    const type = instanceType(deps.secrets, (x) => secretFor(req, x, "type"), id);
+    const p = type && known(type);
+    return type && p ? { id, type, p } : undefined;
+  };
+  /** Fournisseurs ajoutés, dans l'ordre de création ; ceux définis seulement par une URL de `.env` en tête. */
+  const added = (req: AuthedRequest): Inst[] => {
+    const stored = storedInstanceIds(deps.db, ownerOf(req));
+    const envOnly = KNOWN_PROVIDERS.filter((p) => !stored.includes(p.id) && envUrl(req, { id: p.id, type: p.id, p }) !== undefined).map((p) => p.id as string);
+    return [...envOnly, ...stored].map((id) => inst(req, id)).filter((i): i is Inst => i !== undefined);
+  };
+  const nameOf = (req: AuthedRequest, id: string) => get(req, id, "name") ?? providerType(inst(req, id)?.type ?? id)?.title ?? id;
+  const modelOf = (req: AuthedRequest, i: Inst) => get(req, i.id, "model") ?? env[i.p.modelVar];
 
   /** Ce qui manque pour que le fournisseur serve ; vide = prêt. */
-  const missing = (req: AuthedRequest, p: Known): string[] => {
+  const missing = (req: AuthedRequest, i: Inst): string[] => {
     const out: string[] = [];
-    if (!keyOptional(p) && !get(req, p.id, "key")) out.push("clé");
-    if (urlVarOf(p) && !get(req, p.id, "url") && !envUrl(req, p)) out.push("URL");
-    if (!modelOf(req, p)) out.push("modèle");
+    if (!keyOptional(i.p) && !get(req, i.id, "key")) out.push("clé");
+    if (urlVarOf(i.p) && !get(req, i.id, "url") && !envUrl(req, i)) out.push("URL");
+    if (!modelOf(req, i)) out.push("modèle");
     return out;
   };
 
   /** Ordre affiché : ordre enregistré (ou implicite) limité aux fournisseurs ajoutés, et ceux qui en sont absents. */
   const orderView = (req: AuthedRequest) => {
-    const ids = added(req).map((p) => p.id as string);
+    const ids = added(req).map((i) => i.id);
     const saved = ctx.orders.saved(ownerOf(req));
-    const inOrder = (saved ?? [...PROVIDER_IDS]).filter((id) => ids.includes(id));
+    const inOrder = (saved ?? [...PROVIDER_IDS, ...ids]).filter((id, n, all) => ids.includes(id) && all.indexOf(id) === n);
     return { saved, inOrder, outside: saved ? ids.filter((id) => !inOrder.includes(id)) : [] };
   };
 
-  const modelField = (req: AuthedRequest, p: Known, value: string, suggestions: string[]) => {
-    const def = env[p.modelVar];
+  const modelField = (i: Inst, value: string, suggestions: string[]) => {
+    const def = env[i.p.modelVar];
     return (
-      `<label for="m-${p.id}">Modèle</label>` +
-      `<input id="m-${p.id}" name="model" list="models-${p.id}" maxlength="200" value="${esc(value)}" placeholder="${esc(def ?? "ex. " + (suggestions[0] ?? "nom-du-modele"))}" autocomplete="off">` +
-      `<datalist id="models-${p.id}">${suggestions.map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>` +
+      `<label for="m-${i.id}">Modèle</label>` +
+      `<input id="m-${i.id}" name="model" list="models-${i.id}" maxlength="200" value="${esc(value)}" placeholder="${esc(def ?? "ex. " + (suggestions[0] ?? "nom-du-modele"))}" autocomplete="off">` +
+      `<datalist id="models-${i.id}">${suggestions.map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>` +
       `<p class="hint">Choisissez dans la liste ou saisissez un autre nom.${def ? ` Vide = <code>${esc(def)}</code> (valeur par défaut).` : ""}</p>`
     );
   };
 
-  const suggestionsFor = (req: AuthedRequest, id: string) => {
-    const f = fetched.get(scopeKey(req, id));
+  const suggestionsFor = (req: AuthedRequest, i: Inst) => {
+    const f = fetched.get(scopeKey(req, i.id));
     if (f && now() - f.at < 10 * 60_000) return { models: f.models, live: true };
-    return { models: providerType(id)?.models ?? [], live: false };
+    return { models: providerType(i.type)?.models ?? [], live: false };
   };
+
+  const move = (csrf: string, id: string, op: string, label: string, disabled = false, cls = "secondary small") =>
+    `<form method="post" action="/app/providers/order/move" class="inline">${csrfField(csrf)}<input type="hidden" name="id" value="${esc(id)}">` +
+    `<input type="hidden" name="op" value="${op}"><button type="submit" class="${cls}"${disabled ? " disabled" : ""} title="${esc(label)}">${op === "up" ? "↑" : op === "down" ? "↓" : esc(label)}</button></form>`;
 
   const listPage = (req: AuthedRequest, notice = "") => {
     const csrf = req.session.csrf;
     const admin = req.user.role === "admin";
     const mine = added(req);
+    const { saved, inOrder, outside } = orderView(req);
+    const first = inOrder[0];
     const cards = mine
-      .map((p) => {
-        const t = providerType(p.id)!;
-        const miss = missing(req, p);
-        const model = modelOf(req, p);
-        const url = get(req, p.id, "url");
-        const ev = envUrl(req, p);
+      .map((i) => {
+        const t = providerType(i.type)!;
+        const miss = missing(req, i);
+        const model = modelOf(req, i);
+        const url = get(req, i.id, "url");
+        const ev = envUrl(req, i);
         return (
-          `<div class="card"><div class="card-head"><div><h2>${esc(nameOf(req, p.id))}</h2><span class="muted">${esc(t.title)}</span></div>` +
-          (miss.length ? badge(`Incomplet : ${miss.join(", ")}`, "warn") : badge("Prêt", "ok")) +
+          `<div class="card"><div class="card-head"><div><h2>${esc(nameOf(req, i.id))}</h2><span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></div>` +
+          `<div>${i.id === first ? `${badge("Par défaut", "ok")} ` : ""}${miss.length ? badge(`Incomplet : ${miss.join(", ")}`, "warn") : badge("Prêt", "ok")}</div>` +
           `</div><dl class="kv"><dt>Modèle</dt><dd>${model ? `<code>${esc(model)}</code>` : '<span class="error">aucun : choisissez-en un</span>'}</dd>` +
-          `<dt>Clé</dt><dd>${get(req, p.id, "key") ? "Enregistrée" : keyOptional(p) ? '<span class="muted">aucune (facultative)</span>' : '<span class="error">Absente</span>'}</dd>` +
-          (urlVarOf(p) ? `<dt>Adresse</dt><dd>${url ? esc(hostOf(url)) : ev ? `<code>${urlVarOf(p)}</code> <span class="muted">(.env)</span>` : '<span class="error">absente</span>'}</dd>` : "") +
-          `</dl><div class="actions"><a class="button secondary small" href="/app/providers/${p.id}">Modifier</a>` +
-          `<form method="post" action="/app/providers/${p.id}/remove" class="inline">${csrfField(csrf)}<button type="submit" class="danger small">Supprimer</button></form></div></div>`
+          `<dt>Clé</dt><dd>${get(req, i.id, "key") ? "Enregistrée" : keyOptional(i.p) ? '<span class="muted">aucune (facultative)</span>' : '<span class="error">Absente</span>'}</dd>` +
+          (urlVarOf(i.p) ? `<dt>Adresse</dt><dd>${url ? esc(hostOf(url)) : ev ? `<code>${urlVarOf(i.p)}</code> <span class="muted">(.env)</span>` : '<span class="error">absente</span>'}</dd>` : "") +
+          `</dl><div class="actions"><a class="button secondary small" href="/app/providers/${esc(i.id)}">Modifier</a>` +
+          (i.id !== first ? move(csrf, i.id, "top", "Définir par défaut") : "") +
+          `<form method="post" action="/app/providers/${esc(i.id)}/remove" class="inline">${csrfField(csrf)}<button type="submit" class="danger small">Supprimer</button></form></div></div>`
         );
       })
       .join("");
-    const { saved, inOrder, outside } = orderView(req);
-    const usable = new Set(ctx.credentials.providers(ownerOf(req), PROVIDER_IDS).map((p) => p.id));
-    const move = (id: string, op: string, label: string, disabled = false, cls = "secondary small") =>
-      `<form method="post" action="/app/providers/order/move" class="inline">${csrfField(csrf)}<input type="hidden" name="id" value="${id}">` +
-      `<input type="hidden" name="op" value="${op}"><button type="submit" class="${cls}"${disabled ? " disabled" : ""} title="${esc(label)}">${op === "up" ? "↑" : op === "down" ? "↓" : esc(label)}</button></form>`;
+    const usable = new Set(ctx.credentials.providers(ownerOf(req), inOrder).map((p) => p.id));
     const order =
       `<div class="card"><h2>Ordre de repli</h2>` +
-      `<p class="hint">Pour ${admin ? "les dépôts de l'instance" : "vos dépôts"}, les fournisseurs sont essayés dans cet ordre ; en cas d'échec, le suivant prend le relais. ` +
-      `Un dépôt peut avoir son propre ordre (page Dépôts).</p>` +
+      `<p class="hint">Le premier est le fournisseur par défaut de ${admin ? "l'instance" : "vos dépôts"} ; en cas d'échec, le suivant prend le relais. ` +
+      `Un dépôt peut choisir un autre fournisseur (page Dépôts, réglages du dépôt).</p>` +
       (inOrder.length
         ? `<ol class="order">${inOrder
             .map(
-              (id, i) =>
+              (id, n) =>
                 `<li><span class="grow"><strong>${esc(nameOf(req, id))}</strong> <span class="muted">${esc(id)}</span>${usable.has(id) ? "" : ` ${badge("non configuré", "warn")}`}</span>` +
-                move(id, "up", "Monter", i === 0) +
-                move(id, "down", "Descendre", i === inOrder.length - 1) +
-                move(id, "remove", "Retirer de l'ordre", false, "link") +
+                move(csrf, id, "up", "Monter", n === 0) +
+                move(csrf, id, "down", "Descendre", n === inOrder.length - 1) +
+                move(csrf, id, "remove", "Retirer de l'ordre", false, "link") +
                 `</li>`,
             )
             .join("")}</ol>`
         : `<p class="muted">Aucun fournisseur dans l'ordre.</p>`) +
       (outside.length
-        ? `<p class="hint">Hors de l'ordre (jamais utilisés) : ${outside.map((id) => `${esc(nameOf(req, id))} ${move(id, "add", "Ajouter à l'ordre", false, "secondary small")}`).join(" ")}</p>`
+        ? `<p class="hint">Hors de l'ordre (jamais utilisés) : ${outside.map((id) => `${esc(nameOf(req, id))} ${move(csrf, id, "add", "Ajouter à l'ordre")}`).join(" ")}</p>`
         : "") +
       `<details><summary>Saisie manuelle</summary><form method="post" action="/app/providers/order">${csrfField(csrf)}` +
       `<label for="order">Identifiants séparés par des espaces ou des virgules (vide = tous)</label>` +
-      `<input id="order" name="order" size="60" value="${esc(saved?.join(" ") ?? "")}" placeholder="${esc(PROVIDER_IDS.join(" "))}">` +
+      `<input id="order" name="order" size="60" value="${esc(saved?.join(" ") ?? "")}" placeholder="${esc(inOrder.join(" "))}">` +
       `<div class="actions"><button type="submit">Enregistrer</button></div></form></details></div>`;
     return (
       notice +
       `<p class="lead">${admin ? "Fournisseurs de l'instance, utilisés pour les dépôts des administrateurs et ceux qui ne sont rattachés à aucun compte." : "Vos fournisseurs d'IA, utilisés pour les revues de vos dépôts."} ` +
       `Clés, adresses et en-têtes sont chiffrés en base ; une clé n'est jamais réaffichée.</p>` +
-      `<div class="toolbar"><span class="muted">${mine.length} fournisseur(s)</span>` +
-      (mine.length < KNOWN_PROVIDERS.length ? `<a class="button" href="/app/providers/new">+ Ajouter un fournisseur</a>` : "") +
-      `</div>` +
+      `<div class="toolbar"><span class="muted">${mine.length} fournisseur(s)</span><a class="button" href="/app/providers/new">+ Ajouter un fournisseur</a></div>` +
       (mine.length ? `<div class="grid">${cards}</div>` + order : `<div class="card"><p>Aucun fournisseur : ajoutez-en un pour que vos PR soient relues.</p><a class="button" href="/app/providers/new">+ Ajouter un fournisseur</a></div>`)
     );
   };
@@ -207,29 +232,30 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const csrf = req.session.csrf;
     const p = type ? known(type) : undefined;
     if (!p) {
-      const taken = new Set(added(req).map((x) => x.id as string));
+      const count = (t: string) => added(req).filter((i) => i.type === t).length;
       return (
         notice +
-        `<p><a href="/app/providers">← Fournisseurs</a></p><p class="lead">Choisissez le type de fournisseur.</p><div class="choices">` +
-        PROVIDER_TYPES.map((t) =>
-          taken.has(t.id)
-            ? `<span class="choice disabled"><strong>${esc(t.title)}</strong><span>Déjà ajouté</span></span>`
-            : `<a class="choice" href="/app/providers/new?type=${t.id}"><strong>${esc(t.title)}</strong><span>${esc(t.description.replace(/`/g, ""))}</span></a>`,
-        ).join("") +
+        `<p><a href="/app/providers">← Fournisseurs</a></p><p class="lead">Choisissez le type de fournisseur. Vous pouvez en ajouter plusieurs du même type (ex. deux serveurs Ollama, deux clés).</p><div class="choices">` +
+        PROVIDER_TYPES.map((t) => {
+          const n = count(t.id);
+          return `<a class="choice" href="/app/providers/new?type=${t.id}"><strong>${esc(t.title)}</strong><span>${esc(t.description.replace(/`/g, ""))}</span>${n ? `<br>${badge(`${n} déjà ajouté${n > 1 ? "s" : ""}`)}` : ""}</a>`;
+        }).join("") +
         `</div>`
       );
     }
     const t = providerType(p.id)!;
+    const i: Inst = { id: "new", type: p.id, p };
     const f = (k: string) => form[k] ?? "";
+    const n = added(req).filter((x) => x.type === p.id).length;
     return (
       notice +
       `<p><a href="/app/providers/new">← Autre type</a></p>` +
       `<div class="card"><h2>${esc(t.title)}</h2><p class="hint">${esc(t.description.replace(/`/g, ""))}</p>` +
       `<form method="post" action="/app/providers/add">${csrfField(csrf)}<input type="hidden" name="type" value="${p.id}">` +
-      `<label for="name">Nom</label><input id="name" name="name" maxlength="60" required value="${esc(f("name") || t.title)}">` +
+      `<label for="name">Nom</label><input id="name" name="name" maxlength="60" required value="${esc(f("name") || (n ? `${t.title} ${n + 1}` : t.title))}">` +
       `<p class="hint">Nom libre, affiché sur le site.</p>` +
       `<label for="key">${esc(t.keyLabel.replace(/`/g, ""))}</label>` +
-      `<input id="key" name="key" type="password" autocomplete="off" spellcheck="false" maxlength="1000"${keyOptional(p) ? "" : " required minlength=\"8\""}>` +
+      `<input id="key" name="key" type="password" autocomplete="off" spellcheck="false" maxlength="1000"${keyOptional(p) ? "" : ' required minlength="8"'}>` +
       (t.keyUrl ? `<p class="hint">À créer sur <a href="${esc(t.keyUrl)}" rel="noopener noreferrer" target="_blank">${esc(hostOf(t.keyUrl))}</a>.</p>` : "") +
       (p.id === "claude-subscription" ? `<p class="hint">Lancez <code>claude setup-token</code> sur votre machine et collez le jeton.</p>` : "") +
       (urlVarOf(p)
@@ -238,46 +264,47 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
           `<label for="headers">En-têtes d'authentification en JSON (facultatif)</label>` +
           `<input id="headers" name="headers" type="password" autocomplete="off" maxlength="4000" placeholder='{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}'>`
         : "") +
-      modelField(req, p, f("model") || env[p.modelVar] || t.models[0] || "", t.models) +
+      modelField(i, f("model") || env[p.modelVar] || t.models[0] || "", t.models) +
       `<div class="actions"><button type="submit">Ajouter</button><a class="button secondary" href="/app/providers">Annuler</a></div></form></div>`
     );
   };
 
-  const editPage = (req: AuthedRequest, p: Known, notice = "") => {
+  const editPage = (req: AuthedRequest, i: Inst, notice = "") => {
     const csrf = req.session.csrf;
     const admin = req.user.role === "admin";
-    const t = providerType(p.id)!;
-    const hasKey = get(req, p.id, "key") !== undefined;
-    const sugg = suggestionsFor(req, p.id);
+    const t = providerType(i.type)!;
+    const base = `/app/providers/${esc(i.id)}`;
+    const hasKey = get(req, i.id, "key") !== undefined;
+    const sugg = suggestionsFor(req, i);
     const parts: string[] = [];
     parts.push(
-      `<div class="card"><h2>Nom</h2><form method="post" action="/app/providers/${p.id}/name">${csrfField(csrf)}` +
-        `<label for="name" class="sr">Nom</label><input id="name" name="name" maxlength="60" required value="${esc(nameOf(req, p.id))}">` +
+      `<div class="card"><h2>Nom</h2><form method="post" action="${base}/name">${csrfField(csrf)}` +
+        `<label for="name" class="sr">Nom</label><input id="name" name="name" maxlength="60" required value="${esc(nameOf(req, i.id))}">` +
         `<div class="actions"><button type="submit">Renommer</button></div></form></div>`,
     );
     parts.push(
-      `<div class="card"><h2>Modèle</h2><form method="post" action="/app/providers/${p.id}/model">${csrfField(csrf)}` +
-        modelField(req, p, get(req, p.id, "model") ?? "", sugg.models) +
+      `<div class="card"><h2>Modèle</h2><form method="post" action="${base}/model">${csrfField(csrf)}` +
+        modelField(i, get(req, i.id, "model") ?? "", sugg.models) +
         `<div class="actions"><button type="submit">Enregistrer</button></div></form>` +
-        `<form method="post" action="/app/providers/${p.id}/models" class="actions">${csrfField(csrf)}` +
+        `<form method="post" action="${base}/models" class="actions">${csrfField(csrf)}` +
         `<button type="submit" class="secondary small">Récupérer la liste des modèles du fournisseur</button>` +
         `<span class="hint">${sugg.live ? `${sugg.models.length} modèle(s) renvoyé(s) par le fournisseur.` : "Liste actuelle : suggestions de Revuo."}</span></form></div>`,
     );
     parts.push(
       `<div class="card"><h2>${esc(t.keyLabel.replace(/`/g, ""))}</h2>` +
-        `<p>${hasKey ? badge(admin ? "Enregistrée sur le site" : "Enregistrée pour votre compte", "ok") : badge("Absente", keyOptional(p) ? "off" : "bad")}` +
-        `${keyOptional(p) ? ' <span class="muted">(facultative : serveur sans authentification)</span>' : ""}</p>` +
-        `<form method="post" action="/app/providers/${p.id}">${csrfField(csrf)}` +
-        `<label for="k-${p.id}">${hasKey ? "Remplacer la clé" : "Enregistrer une clé"}</label>` +
-        `<input id="k-${p.id}" name="key" type="password" autocomplete="off" spellcheck="false" required minlength="8" maxlength="1000">` +
+        `<p>${hasKey ? badge(admin ? "Enregistrée sur le site" : "Enregistrée pour votre compte", "ok") : badge("Absente", keyOptional(i.p) ? "off" : "bad")}` +
+        `${keyOptional(i.p) ? ' <span class="muted">(facultative : serveur sans authentification)</span>' : ""}</p>` +
+        `<form method="post" action="${base}">${csrfField(csrf)}` +
+        `<label for="k-${i.id}">${hasKey ? "Remplacer la clé" : "Enregistrer une clé"}</label>` +
+        `<input id="k-${i.id}" name="key" type="password" autocomplete="off" spellcheck="false" required minlength="8" maxlength="1000">` +
         `<div class="actions"><button type="submit">Enregistrer</button></div></form>` +
-        (hasKey ? `<form method="post" action="/app/providers/${p.id}/delete">${csrfField(csrf)}<button type="submit" class="danger small">Retirer la clé</button></form>` : "") +
+        (hasKey ? `<form method="post" action="${base}/delete">${csrfField(csrf)}<button type="submit" class="danger small">Retirer la clé</button></form>` : "") +
         `</div>`,
     );
-    const v = urlVarOf(p);
+    const v = urlVarOf(i.p);
     if (v) {
-      const siteUrl = get(req, p.id, "url");
-      const ev = envUrl(req, p);
+      const siteUrl = get(req, i.id, "url");
+      const ev = envUrl(req, i);
       const urlStatus = siteUrl
         ? `<span class="ok">${esc(hostOf(siteUrl))}</span> <span class="muted">(saisie sur le site : adresse publique en HTTPS seulement)</span>`
         : ev
@@ -285,27 +312,27 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
           : `<span class="muted">absente</span>`;
       parts.push(
         `<div class="card"><h2>Adresse</h2><p>URL : ${urlStatus}</p>` +
-          `<form method="post" action="/app/providers/${p.id}/endpoint">${csrfField(csrf)}` +
-          `<label for="u-${p.id}">URL de l'API compatible OpenAI (ex. <code>https://ollama.exemple.fr/v1</code>)</label>` +
-          `<input id="u-${p.id}" name="url" type="url" size="60" required maxlength="500" placeholder="https://…/v1">` +
-          `<label for="h-${p.id}">En-têtes d'authentification en JSON (facultatif, ex. jeton Cloudflare Access)</label>` +
-          `<input id="h-${p.id}" name="headers" type="password" autocomplete="off" size="60" maxlength="4000" placeholder='{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}'>` +
+          `<form method="post" action="${base}/endpoint">${csrfField(csrf)}` +
+          `<label for="u-${i.id}">URL de l'API compatible OpenAI (ex. <code>https://ollama.exemple.fr/v1</code>)</label>` +
+          `<input id="u-${i.id}" name="url" type="url" size="60" required maxlength="500" placeholder="https://…/v1">` +
+          `<label for="h-${i.id}">En-têtes d'authentification en JSON (facultatif, ex. jeton Cloudflare Access)</label>` +
+          `<input id="h-${i.id}" name="headers" type="password" autocomplete="off" size="60" maxlength="4000" placeholder='{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}'>` +
           `<div class="actions"><button type="submit">Enregistrer</button></div></form>` +
-          (siteUrl ? `<form method="post" action="/app/providers/${p.id}/endpoint/delete">${csrfField(csrf)}<button type="submit" class="danger small">Retirer l'URL du site</button></form>` : "") +
+          (siteUrl ? `<form method="post" action="${base}/endpoint/delete">${csrfField(csrf)}<button type="submit" class="danger small">Retirer l'URL du site</button></form>` : "") +
           `<p class="hint">Localhost, adresses privées (réseau local, Tailscale), lien local et métadonnées sont refusés, vérifiés à chaque appel ; une redirection n'est pas suivie.` +
-          (admin ? ` Pour un serveur du réseau interne, utilisez <code>${v}</code> dans <code>.env</code>.` : "") +
+          (admin && i.id === i.type ? ` Pour un serveur du réseau interne, utilisez <code>${v}</code> dans <code>.env</code>.` : "") +
           `</p></div>`,
       );
     }
     parts.push(
       `<div class="card"><h2>Supprimer</h2><p class="hint">Retire le nom, la clé, le modèle et l'adresse de ce fournisseur, et le retire de l'ordre de repli.</p>` +
-        `<form method="post" action="/app/providers/${p.id}/remove">${csrfField(csrf)}<button type="submit" class="danger">Supprimer ce fournisseur</button></form></div>`,
+        `<form method="post" action="${base}/remove">${csrfField(csrf)}<button type="submit" class="danger">Supprimer ce fournisseur</button></form></div>`,
     );
-    return notice + `<p><a href="/app/providers">← Fournisseurs</a> · <span class="muted">${esc(t.title)}</span></p>` + parts.join("");
+    return notice + `<p><a href="/app/providers">← Fournisseurs</a> · <span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></p>` + parts.join("");
   };
 
-  const showEdit = (req: unknown, reply: Parameters<typeof render>[0], p: Known, notice = "", status = 200) =>
-    render(reply, nameOf(req as AuthedRequest, p.id), editPage(req as AuthedRequest, p, notice), req as AuthedRequest, { status });
+  const showEdit = (req: unknown, reply: Parameters<typeof render>[0], i: Inst, notice = "", status = 200) =>
+    render(reply, nameOf(req as AuthedRequest, i.id), editPage(req as AuthedRequest, i, notice), req as AuthedRequest, { status });
 
   app.get("/app/providers", { preHandler: ctx.requireAuth }, async (req, reply) => show(req, reply));
 
@@ -322,33 +349,33 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     if (!p) return render(reply, "Ajouter un fournisseur", newPage(r, undefined, error("Type de fournisseur inconnu.")), req, { status: 400 });
     const form = { name: str("name"), url: str("url"), model: str("model") };
     const fail = (msg: string) => render(reply, "Ajouter un fournisseur", newPage(r, p.id, error(msg), form), req, { status: 400 });
-    if (isAdded(r, p)) return fail("Ce type de fournisseur est déjà ajouté : modifiez-le depuis la page Fournisseurs.");
     if (!NAME.test(form.name)) return fail("Nom : 1 à 60 caractères.");
     const key = str("key");
     if (key ? key.length < 8 || key.length > 1000 || /\s/.test(key) : !keyOptional(p)) return fail("Clé invalide.");
     if (form.model && !MODEL.test(form.model)) return fail("Modèle : lettres, chiffres et ._:/@+- seulement, 200 caractères au plus.");
-    const entries: Record<string, string> = { [secretFor(r, p.id, "name")]: form.name };
-    if (key) entries[secretFor(r, p.id, "key")] = key;
-    if (form.model) entries[secretFor(r, p.id, "model")] = form.model;
+    const id = newInstanceId(p.id, added(r).map((i) => i.id));
+    const entries: Record<string, string> = { [secretFor(r, id, "type")]: p.id, [secretFor(r, id, "name")]: form.name };
+    if (key) entries[secretFor(r, id, "key")] = key;
+    if (form.model) entries[secretFor(r, id, "model")] = form.model;
     if (urlVarOf(p)) {
       const problem = form.url.length > 500 ? "URL trop longue" : publicUrlProblem(form.url);
       if (problem) return fail(`URL refusée : ${problem}.`);
       const { headers, error: err } = parseHeaders(str("headers"));
       if (err) return fail(err);
-      entries[secretFor(r, p.id, "url")] = form.url;
-      if (headers) entries[secretFor(r, p.id, "headers")] = JSON.stringify(headers);
+      entries[secretFor(r, id, "url")] = form.url;
+      if (headers) entries[secretFor(r, id, "headers")] = JSON.stringify(headers);
     }
     deps.secrets.setMany(entries);
     // Ordre enregistré : le nouveau fournisseur s'ajoute à la fin, sinon il ne servirait jamais.
     const saved = ctx.orders.saved(ownerOf(r));
-    if (saved && !saved.includes(p.id)) ctx.orders.save(ownerOf(r), [...saved, p.id]);
-    req.log.info({ provider: p.id, login: r.session.login }, "fournisseur ajouté");
+    if (saved && !saved.includes(id)) ctx.orders.save(ownerOf(r), [...saved, id]);
+    req.log.info({ provider: id, login: r.session.login }, "fournisseur ajouté");
     return show(req, reply, `<p class="ok">Fournisseur « ${esc(form.name)} » ajouté.</p>`);
   });
 
   app.post("/app/providers/order", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const r = req as AuthedRequest;
-    const { order, error: err } = parseOrder(String((req.body as { order?: unknown }).order ?? ""));
+    const { order, error: err } = parseOrder(String((req.body as { order?: unknown }).order ?? ""), implicitOrder(deps.db, ownerOf(r)));
     if (err) return show(req, reply, error(err), 400);
     ctx.orders.save(ownerOf(r), order ?? null);
     req.log.info({ login: r.session.login }, "ordre des fournisseurs enregistré");
@@ -360,12 +387,15 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const { id, op } = req.body as { id?: unknown; op?: unknown };
     const { inOrder, outside } = orderView(r);
     const list = [...inOrder];
-    const i = typeof id === "string" ? list.indexOf(id) : -1;
+    const n = typeof id === "string" ? list.indexOf(id) : -1;
     if (op === "add" && typeof id === "string" && outside.includes(id)) list.push(id);
-    else if (i < 0) return show(req, reply, error("Fournisseur absent de l'ordre."), 400);
-    else if (op === "up" && i > 0) [list[i - 1], list[i]] = [list[i]!, list[i - 1]!];
-    else if (op === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i]!, list[i + 1]!];
-    else if (op === "remove") list.splice(i, 1);
+    else if (op === "top" && typeof id === "string" && (n >= 0 || outside.includes(id))) {
+      if (n >= 0) list.splice(n, 1);
+      list.unshift(id);
+    } else if (n < 0) return show(req, reply, error("Fournisseur absent de l'ordre."), 400);
+    else if (op === "up" && n > 0) [list[n - 1], list[n]] = [list[n]!, list[n - 1]!];
+    else if (op === "down" && n < list.length - 1) [list[n + 1], list[n]] = [list[n]!, list[n + 1]!];
+    else if (op === "remove") list.splice(n, 1);
     else if (op !== "up" && op !== "down") return show(req, reply, error("Opération inconnue."), 400);
     // Ordre vidé à la main : enregistré vide (aucun fournisseur), pas « tous » comme un champ de saisie vide.
     if (list.length) ctx.orders.save(ownerOf(r), list);
@@ -374,89 +404,97 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     return reply.redirect("/app/providers");
   });
 
-  for (const p of KNOWN_PROVIDERS) {
-    app.get(`/app/providers/${p.id}`, { preHandler: ctx.requireAuth }, async (req, reply) => showEdit(req, reply, p));
-    app.post(`/app/providers/${p.id}`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const key = String((req.body as { key?: unknown }).key ?? "").trim();
-      if (key.length < 8 || key.length > 1000 || /\s/.test(key)) return showEdit(req, reply, p, error("Clé invalide."), 400);
-      const r = req as AuthedRequest;
-      deps.secrets.set(secretFor(r, p.id), key);
-      req.log.info({ provider: p.id, login: r.session.login, scope: r.user.role === "admin" ? "instance" : "compte" }, "clé de fournisseur enregistrée");
-      return showEdit(req, reply, p, `<p class="ok">Clé enregistrée.</p>`);
+  /** Fournisseur de l'URL : enregistré pour ce compte, ou type connu (réglages directs, comme avant PRV-09). */
+  const target = (req: unknown): Inst | undefined => {
+    const id = (req as { params: { id: string } }).params.id;
+    if (!INSTANCE_ID_RE.test(id)) return undefined;
+    const r = req as AuthedRequest;
+    if (!isProviderId(id) && !storedInstanceIds(deps.db, ownerOf(r)).includes(id)) return undefined;
+    return inst(r, id);
+  };
+  const route = (path: string, handler: (req: AuthedRequest, reply: Parameters<typeof render>[0], i: Inst) => unknown, method: "get" | "post" = "post") =>
+    app[method](`/app/providers/:id${path}`, { preHandler: ctx.requireAuth }, async (req, reply) => {
+      const i = target(req);
+      if (!i) return reply.code(404).type("text/plain").send("Fournisseur inconnu");
+      return handler(req as AuthedRequest, reply, i);
     });
-    app.post(`/app/providers/${p.id}/delete`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      deps.secrets.delete(secretFor(req as AuthedRequest, p.id));
-      req.log.info({ provider: p.id, login: (req as AuthedRequest).session.login }, "clé de fournisseur retirée");
-      return reply.redirect(`/app/providers/${p.id}`);
-    });
-    app.post(`/app/providers/${p.id}/name`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const name = String((req.body as { name?: unknown }).name ?? "").trim();
-      if (!NAME.test(name)) return showEdit(req, reply, p, error("Nom : 1 à 60 caractères."), 400);
-      deps.secrets.set(secretFor(req as AuthedRequest, p.id, "name"), name);
-      return showEdit(req, reply, p, `<p class="ok">Nom enregistré.</p>`);
-    });
-    app.post(`/app/providers/${p.id}/remove`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const r = req as AuthedRequest;
-      const name = nameOf(r, p.id);
-      for (const item of PROVIDER_ITEMS) deps.secrets.delete(secretFor(r, p.id, item));
-      fetched.delete(scopeKey(r, p.id));
-      const saved = ctx.orders.saved(ownerOf(r));
-      if (saved?.includes(p.id)) {
-        const rest = saved.filter((id) => id !== p.id);
-        if (rest.length) ctx.orders.save(ownerOf(r), rest);
-        else ctx.orders.saveEmpty(ownerOf(r));
-      }
-      req.log.info({ provider: p.id, login: r.session.login }, "fournisseur supprimé");
-      const leftover = envUrl(r, p) ? ` Son adresse reste définie dans <code>${urlVarOf(p)}</code> (.env).` : "";
-      return show(req, reply, `<p class="ok">Fournisseur « ${esc(name)} » supprimé.${leftover}</p>`);
-    });
-    app.post(`/app/providers/${p.id}/model`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const model = String((req.body as { model?: unknown }).model ?? "").trim();
-      const r = req as AuthedRequest;
-      if (model && !MODEL.test(model)) return showEdit(req, reply, p, error("Modèle : lettres, chiffres et ._:/@+- seulement, 200 caractères au plus."), 400);
-      if (model) deps.secrets.set(secretFor(r, p.id, "model"), model);
-      else deps.secrets.delete(secretFor(r, p.id, "model"));
-      req.log.info({ provider: p.id, login: r.session.login }, "modèle de fournisseur enregistré");
-      return showEdit(req, reply, p, `<p class="ok">Modèle enregistré.</p>`);
-    });
-    app.post(`/app/providers/${p.id}/models`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const r = req as AuthedRequest;
-      const siteUrl = get(r, p.id, "url");
-      const rawHeaders = get(r, p.id, "headers");
-      const res = await fetchModels(
-        {
-          type: p.id,
-          key: get(r, p.id, "key"),
-          baseUrl: siteUrl ?? envUrl(r, p),
-          publicOnly: siteUrl !== undefined,
-          headers: rawHeaders ? (JSON.parse(rawHeaders) as Record<string, string>) : undefined,
-        },
-        deps.fetch ?? fetch,
-      );
-      if (!res.models) return showEdit(req, reply, p, error(`Liste des modèles indisponible : ${res.error}.`), 502);
-      fetched.set(scopeKey(r, p.id), { at: now(), models: res.models });
-      return showEdit(req, reply, p, `<p class="ok">${res.models.length} modèle(s) récupéré(s) : choisissez-en un dans la liste du champ Modèle.</p>`);
-    });
-    if (!urlVarOf(p)) continue;
-    app.post(`/app/providers/${p.id}/endpoint`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const body = req.body as { url?: unknown; headers?: unknown };
-      const url = String(body.url ?? "").trim();
-      const r = req as AuthedRequest;
-      const problem = url.length > 500 ? "URL trop longue" : publicUrlProblem(url);
-      if (problem) return showEdit(req, reply, p, error(`URL refusée : ${problem}.`), 400);
-      const { headers, error: err } = parseHeaders(String(body.headers ?? ""));
-      if (err) return showEdit(req, reply, p, error(err), 400);
-      deps.secrets.setMany({ [secretFor(r, p.id, "url")]: url, ...(headers ? { [secretFor(r, p.id, "headers")]: JSON.stringify(headers) } : {}) });
-      if (!headers) deps.secrets.delete(secretFor(r, p.id, "headers"));
-      req.log.info({ provider: p.id, login: r.session.login }, "URL de fournisseur enregistrée");
-      return showEdit(req, reply, p, `<p class="ok">URL enregistrée.</p>`);
-    });
-    app.post(`/app/providers/${p.id}/endpoint/delete`, { preHandler: ctx.requireAuth }, async (req, reply) => {
-      const r = req as AuthedRequest;
-      deps.secrets.delete(secretFor(r, p.id, "url"));
-      deps.secrets.delete(secretFor(r, p.id, "headers"));
-      req.log.info({ provider: p.id, login: r.session.login }, "URL de fournisseur retirée");
-      return reply.redirect(`/app/providers/${p.id}`);
-    });
-  }
+
+  route("", (req, reply, i) => showEdit(req, reply, i), "get");
+  route("", (req, reply, i) => {
+    const key = String((req.body as { key?: unknown }).key ?? "").trim();
+    if (key.length < 8 || key.length > 1000 || /\s/.test(key)) return showEdit(req, reply, i, error("Clé invalide."), 400);
+    deps.secrets.set(secretFor(req, i.id), key);
+    req.log.info({ provider: i.id, login: req.session.login, scope: req.user.role === "admin" ? "instance" : "compte" }, "clé de fournisseur enregistrée");
+    return showEdit(req, reply, i, `<p class="ok">Clé enregistrée.</p>`);
+  });
+  route("/delete", (req, reply, i) => {
+    deps.secrets.delete(secretFor(req, i.id));
+    req.log.info({ provider: i.id, login: req.session.login }, "clé de fournisseur retirée");
+    return reply.redirect(`/app/providers/${i.id}`);
+  });
+  route("/name", (req, reply, i) => {
+    const name = String((req.body as { name?: unknown }).name ?? "").trim();
+    if (!NAME.test(name)) return showEdit(req, reply, i, error("Nom : 1 à 60 caractères."), 400);
+    deps.secrets.set(secretFor(req, i.id, "name"), name);
+    return showEdit(req, reply, i, `<p class="ok">Nom enregistré.</p>`);
+  });
+  route("/remove", (req, reply, i) => {
+    const name = nameOf(req, i.id);
+    for (const item of PROVIDER_ITEMS) deps.secrets.delete(secretFor(req, i.id, item));
+    fetched.delete(scopeKey(req, i.id));
+    const saved = ctx.orders.saved(ownerOf(req));
+    if (saved?.includes(i.id)) {
+      const rest = saved.filter((id) => id !== i.id);
+      if (rest.length) ctx.orders.save(ownerOf(req), rest);
+      else ctx.orders.saveEmpty(ownerOf(req));
+    }
+    req.log.info({ provider: i.id, login: req.session.login }, "fournisseur supprimé");
+    const leftover = envUrl(req, i) ? ` Son adresse reste définie dans <code>${urlVarOf(i.p)}</code> (.env).` : "";
+    return show(req, reply, `<p class="ok">Fournisseur « ${esc(name)} » supprimé.${leftover}</p>`);
+  });
+  route("/model", (req, reply, i) => {
+    const model = String((req.body as { model?: unknown }).model ?? "").trim();
+    if (model && !MODEL.test(model)) return showEdit(req, reply, i, error("Modèle : lettres, chiffres et ._:/@+- seulement, 200 caractères au plus."), 400);
+    if (model) deps.secrets.set(secretFor(req, i.id, "model"), model);
+    else deps.secrets.delete(secretFor(req, i.id, "model"));
+    req.log.info({ provider: i.id, login: req.session.login }, "modèle de fournisseur enregistré");
+    return showEdit(req, reply, i, `<p class="ok">Modèle enregistré.</p>`);
+  });
+  route("/models", async (req, reply, i) => {
+    const siteUrl = get(req, i.id, "url");
+    const rawHeaders = get(req, i.id, "headers");
+    const res = await fetchModels(
+      {
+        type: i.type,
+        key: get(req, i.id, "key"),
+        baseUrl: siteUrl ?? envUrl(req, i),
+        publicOnly: siteUrl !== undefined,
+        headers: rawHeaders ? (JSON.parse(rawHeaders) as Record<string, string>) : undefined,
+      },
+      deps.fetch ?? fetch,
+    );
+    if (!res.models) return showEdit(req, reply, i, error(`Liste des modèles indisponible : ${res.error}.`), 502);
+    fetched.set(scopeKey(req, i.id), { at: now(), models: res.models });
+    return showEdit(req, reply, i, `<p class="ok">${res.models.length} modèle(s) récupéré(s) : choisissez-en un dans la liste du champ Modèle.</p>`);
+  });
+  route("/endpoint", (req, reply, i) => {
+    if (!urlVarOf(i.p)) return reply.code(404).send();
+    const body = req.body as { url?: unknown; headers?: unknown };
+    const url = String(body.url ?? "").trim();
+    const problem = url.length > 500 ? "URL trop longue" : publicUrlProblem(url);
+    if (problem) return showEdit(req, reply, i, error(`URL refusée : ${problem}.`), 400);
+    const { headers, error: err } = parseHeaders(String(body.headers ?? ""));
+    if (err) return showEdit(req, reply, i, error(err), 400);
+    deps.secrets.setMany({ [secretFor(req, i.id, "url")]: url, ...(headers ? { [secretFor(req, i.id, "headers")]: JSON.stringify(headers) } : {}) });
+    if (!headers) deps.secrets.delete(secretFor(req, i.id, "headers"));
+    req.log.info({ provider: i.id, login: req.session.login }, "URL de fournisseur enregistrée");
+    return showEdit(req, reply, i, `<p class="ok">URL enregistrée.</p>`);
+  });
+  route("/endpoint/delete", (req, reply, i) => {
+    if (!urlVarOf(i.p)) return reply.code(404).send();
+    deps.secrets.delete(secretFor(req, i.id, "url"));
+    deps.secrets.delete(secretFor(req, i.id, "headers"));
+    req.log.info({ provider: i.id, login: req.session.login }, "URL de fournisseur retirée");
+    return reply.redirect(`/app/providers/${i.id}`);
+  });
 }

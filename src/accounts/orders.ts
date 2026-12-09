@@ -1,12 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Env } from "../config/env.js";
-import { PROVIDER_IDS } from "../providers/ids.js";
 import { InstanceSettings, usesInstance } from "./instance.js";
+import { implicitOrder } from "./provider-instances.js";
 
 /**
  * Ordre de repli par défaut des fournisseurs, réglé sur le site (page Fournisseurs) ; remplace `PROVIDER_ORDER`.
  * Administrateurs et dépôts sans propriétaire : l'ordre de l'instance. Membres : le leur.
- * Sans ordre enregistré : tous les fournisseurs, dans l'ordre de `PROVIDER_IDS` (seuls ceux qui ont une clé servent).
+ * Sans ordre enregistré : tous les fournisseurs, dans l'ordre de `PROVIDER_IDS` puis les fournisseurs supplémentaires
+ * d'un même type (PRV-10) ; seuls ceux qui ont une clé servent.
  * L'ordre propre à un dépôt (page Dépôts) prime sur celui-ci.
  */
 export class ProviderOrderStore {
@@ -41,6 +42,6 @@ export class ProviderOrderStore {
 
   /** Ordre par défaut des dépôts de ce compte (null = instance). */
   defaultFor(ownerId: number | null): string[] {
-    return this.saved(ownerId) ?? [...PROVIDER_IDS];
+    return this.saved(ownerId) ?? implicitOrder(this.db, usesInstance(this.db, this.env, ownerId) ? null : ownerId);
   }
 }

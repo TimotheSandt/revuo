@@ -236,7 +236,7 @@ describe("clés des fournisseurs (WEB-09)", () => {
     await enroll(b, clock);
     const choice = await b.get("/app/providers/new");
     for (const label of ["Mistral", "Google Gemini", "OpenAI", "OpenRouter", "Ollama", "Autre API compatible OpenAI"]) expect(choice.body).toContain(label);
-    expect(choice.body).toContain("Déjà ajouté"); // l'API compatible, ajoutée d'office par son URL de .env
+    expect(choice.body).toContain("1 déjà ajouté"); // l'API compatible, ajoutée d'office par son URL de .env
     expect((await b.get("/app/providers/new?type=gemini")).body).toContain('value="gemini-2.5-flash"');
     const page = await b.get("/app/providers");
     expect(page.body).toContain("<code>OPENAI_COMPAT_BASE_URL</code>");

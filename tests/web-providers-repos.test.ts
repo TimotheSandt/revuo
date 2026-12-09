@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { instanceSecretName } from "../src/accounts/credentials.js";
+import { Credentials, instanceSecretName, userSecretName } from "../src/accounts/credentials.js";
 import { ProviderOrderStore } from "../src/accounts/orders.js";
 import { RepoModeStore } from "../src/accounts/repo-mode.js";
 import { loadEnv } from "../src/config/env.js";
-import { openDb } from "../src/db/index.js";
+import { openDb, SecretStore } from "../src/db/index.js";
 import { RepoSettingsStore } from "../src/review/settings.js";
 import { fetchModels } from "../src/web/models.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
 describe("ajouter un fournisseur (PRV-09)", () => {
-  it("choix du type, nom libre, clé et modèle ; doublon refusé ; renommage et suppression", async () => {
+  it("choix du type, nom libre, clé et modèle ; renommage et suppression", async () => {
     const { app, clock, secrets } = makeApp();
     const b = new Browser(app);
     await enroll(b, clock);
@@ -17,7 +17,7 @@ describe("ajouter un fournisseur (PRV-09)", () => {
     expect(empty.body).toContain("Aucun fournisseur");
     expect(empty.body).toContain('href="/app/providers/new"');
     const form = await b.get("/app/providers/new?type=mistral");
-    expect(form.body).toContain('<datalist id="models-mistral">');
+    expect(form.body).toContain('<datalist id="models-new">');
     expect(form.body).toContain('value="mistral-large-latest"');
     const csrf = csrfOf(form.body);
     expect((await b.post("/app/providers/add", { _csrf: csrf, type: "inconnu", name: "x", key: "cle-mistral-123" })).statusCode).toBe(400);
@@ -31,8 +31,7 @@ describe("ajouter un fournisseur (PRV-09)", () => {
     expect(secrets.get(instanceSecretName("mistral"))).toBe("cle-mistral-123");
     expect(secrets.get(instanceSecretName("mistral", "model"))).toBe("codestral-latest");
     expect(secrets.get(instanceSecretName("mistral", "name"))).toBe("Mistral perso");
-    expect((await b.get("/app/providers/new")).body).toContain("Déjà ajouté");
-    expect((await b.post("/app/providers/add", { _csrf: csrf, type: "mistral", name: "Bis", key: "cle-mistral-456" })).statusCode).toBe(400);
+    expect((await b.get("/app/providers/new")).body).toContain("1 déjà ajouté");
     // Ollama : URL publique exigée à l'ajout, clé facultative.
     expect((await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU", url: "https://10.0.0.2/v1" })).statusCode).toBe(400);
     expect((await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU", url: "https://gpu.exemple.fr/v1", model: "qwen3-coder" })).statusCode).toBe(200);
@@ -75,6 +74,72 @@ describe("ajouter un fournisseur (PRV-09)", () => {
     const r = await b.post("/app/providers/mistral/models", { _csrf: csrf });
     expect(r.statusCode).toBe(502);
     expect(r.body).toContain("clé absente");
+  });
+});
+
+describe("plusieurs fournisseurs du même type (PRV-10)", () => {
+  it("identifiants distincts, fournisseur par défaut, choix par dépôt avec ou sans repli", async () => {
+    const { app, clock, db, secrets, env } = makeApp({}, undefined, { listRepos: async () => [{ fullName: "Timothe/alpha", private: false }] });
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/providers")).body);
+    await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU maison", url: "https://gpu.exemple.fr/v1", model: "qwen3-coder" });
+    const second = await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU bureau", url: "https://gpu2.exemple.fr/v1", model: "devstral" });
+    expect(second.body).toContain("GPU bureau");
+    expect(second.body).toContain("<code>ollama-2</code>");
+    expect(secrets.get(instanceSecretName("ollama-2", "url"))).toBe("https://gpu2.exemple.fr/v1");
+    expect(secrets.get(instanceSecretName("ollama-2", "type"))).toBe("ollama");
+    expect(secrets.get(instanceSecretName("ollama", "url"))).toBe("https://gpu.exemple.fr/v1");
+    const creds = new Credentials(db, env, secrets);
+    const orders = new ProviderOrderStore(db, env);
+    expect(creds.providers(null, orders.defaultFor(null)).map((p) => p.id)).toEqual(["ollama", "ollama-2"]);
+    // Page du second fournisseur, et réglage qui ne touche que lui.
+    expect((await b.get("/app/providers/ollama-2")).body).toContain("gpu2.exemple.fr");
+    await b.post("/app/providers/ollama-2/model", { _csrf: csrf, model: "gpt-oss:20b" });
+    expect(secrets.get(instanceSecretName("ollama", "model"))).toBe("qwen3-coder");
+    expect((await b.get("/app/providers/ollama-9")).statusCode).toBe(404);
+    // Fournisseur par défaut : le premier de l'ordre.
+    await b.post("/app/providers/order/move", { _csrf: csrf, id: "ollama-2", op: "top" });
+    expect(orders.saved(null)).toEqual(["ollama-2", "ollama"]);
+    expect(creds.providers(null, orders.defaultFor(null)).map((p) => p.id)).toEqual(["ollama-2", "ollama"]);
+    // Dépôt : un fournisseur choisi, avec repli sur l'ordre du compte ou seul.
+    const page = await b.get("/app/repos/Timothe/alpha");
+    expect(page.body).toContain('<option value="ollama-2">GPU bureau (ollama-2)</option>');
+    expect(page.body).toContain("Par défaut du compte : GPU bureau (ollama-2)");
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama", provider_fallback: "on" });
+    const store = new RepoSettingsStore(db, env);
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "*"]);
+    expect(store.effective("timothe/alpha", { providerOrder: orders.defaultFor(null) }).providerOrder).toEqual(["ollama", "ollama-2"]);
+    expect((await b.get("/app/repos/Timothe/alpha")).body).toContain('<option value="ollama" selected>');
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-2" });
+    expect(store.effective("timothe/alpha", { providerOrder: orders.defaultFor(null) }).providerOrder).toEqual(["ollama-2"]);
+    expect((await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-7" })).statusCode).toBe(400);
+    // Suppression : seul ce fournisseur disparaît.
+    await b.post("/app/providers/ollama-2/remove", { _csrf: csrf });
+    expect(secrets.get(instanceSecretName("ollama-2", "url"))).toBeUndefined();
+    expect(secrets.get(instanceSecretName("ollama", "url"))).toBe("https://gpu.exemple.fr/v1");
+    expect(orders.saved(null)).toEqual(["ollama"]);
+  });
+
+  it("partage : l'ordre d'un compte désigne les fournisseurs du même type chez celui qui partage", () => {
+    const db = openDb(":memory:");
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ADMIN_LOGINS: "root" });
+    const secrets = new SecretStore(db, masterKey);
+    for (const login of ["alice", "bob"]) db.prepare("INSERT INTO users (login, github_id, role, status) VALUES (?, ?, 'member', 'active')").run(login, login.length);
+    const id = (login: string) => (db.prepare("SELECT id FROM users WHERE login = ?").get(login) as { id: number }).id;
+    const [alice, bob] = [id("alice"), id("bob")];
+    // Bob a un second Gemini sans clé ; Alice partage ses deux Gemini.
+    secrets.set(userSecretName(bob, "gemini-2", "type"), "gemini");
+    secrets.set(userSecretName(alice, "gemini"), "cle-gemini-alice-1");
+    secrets.set(userSecretName(alice, "gemini-2", "type"), "gemini");
+    secrets.set(userSecretName(alice, "gemini-2"), "cle-gemini-alice-2");
+    const creds = new Credentials(db, env, secrets);
+    creds.shares.upsert(alice, "bob", { maxCalls: null, maxCostUsd: null });
+    const ps = creds.providers(bob, ["gemini-2"]);
+    expect(ps.map((p) => [p.id, p.billing?.keyOwnerId])).toEqual([
+      ["gemini", alice],
+      ["gemini-2", alice],
+    ]);
   });
 });
 

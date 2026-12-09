@@ -3,7 +3,6 @@ import { loadEnv } from "./config/env.js";
 import { importLegacyEnv } from "./config/legacy.js";
 import { openDb, SecretStore } from "./db/index.js";
 import { GitHubClient } from "./github/app.js";
-import { buildProviders } from "./providers/index.js";
 import { Credentials } from "./accounts/credentials.js";
 import { ReviewService } from "./review/service.js";
 import { AgentReviewer } from "./review/agent.js";
@@ -89,7 +88,7 @@ if (legacy.imported.length) {
 if (legacy.ignored.length) {
   app.log.warn({ variables: legacy.ignored }, "variables de .env ignorées (déjà en base) : retirez-les de .env, les réglages se font sur le site");
 }
-if (buildProviders(env, credentials.instanceKeys(), orders.defaultFor(null)).length === 0) {
+if (credentials.providers(null, orders.defaultFor(null)).length === 0) {
   app.log.warn("Aucun fournisseur d'IA configuré pour l'instance : enregistrez une clé sur le site (page Fournisseurs)");
 }
 
