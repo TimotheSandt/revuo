@@ -7,6 +7,12 @@ const PAGE = 50;
 const STATUS_LABEL: Record<string, string> = { done: '<span class="ok">publiée</span>', failed: '<span class="error">échec</span>', running: '<span class="muted">en cours</span>' };
 const n = (x: number | null | undefined) => (x ?? 0).toLocaleString("fr-FR");
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${x.toFixed(x < 1 ? 4 : 2)} $`);
+/** Abonnement Claude : pas de facturation à l'usage, le coût enregistré est l'équivalent API calculé par le SDK. */
+const isSubscription = (provider: string | null | undefined) => provider === "claude-subscription" || provider === "claude-agent-subscription";
+const cost = (r: { provider: string | null; costUsd: number | null }) =>
+  isSubscription(r.provider) && r.costUsd !== null
+    ? `<span title="Abonnement : non facturé à l'usage. Coût équivalent si l'appel avait été payé avec une clé API.">≈ ${usd(r.costUsd)} (équiv. API)</span>`
+    : usd(r.costUsd);
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 function reviewTable(rows: ReviewRow[]): string {
@@ -19,7 +25,7 @@ function reviewTable(rows: ReviewRow[]): string {
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
           `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td>` +
-          `<td>${esc(r.provider ?? "")}</td><td class="num">${usd(r.costUsd)}</td></tr>`,
+          `<td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
     `</tbody></table>`
@@ -100,7 +106,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
       `<tr><th>Fournisseur</th><td>${esc(r.provider ?? "—")} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
-      `<tr><th>Coût</th><td>${usd(r.costUsd)}</td></tr></table>` +
+      `<tr><th>Coût</th><td>${cost(r)}</td></tr></table>` +
       (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length

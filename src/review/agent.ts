@@ -2,6 +2,7 @@ import { createSdkMcpServer, query as sdkQuery, tool } from "@anthropic-ai/claud
 import { mkdirSync } from "node:fs";
 import { z } from "zod";
 import type { CompleteResult } from "../providers/index.js";
+import { sdkModelAndUsage, type SdkResultUsage } from "../providers/sdk-usage.js";
 import type { RepoReader } from "./repo-reader.js";
 
 export type AgentQueryFn = (params: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown>;
@@ -87,22 +88,13 @@ export class AgentReviewer {
         env,
       },
     });
-    let result: { subtype?: string; result?: string; is_error?: boolean; total_cost_usd?: number; usage?: { input_tokens?: number; output_tokens?: number }; modelUsage?: Record<string, unknown> } | undefined;
+    let result: (SdkResultUsage & { subtype?: string; result?: string; is_error?: boolean }) | undefined;
     for await (const m of stream) {
       if ((m as { type?: string }).type === "result") result = m as typeof result;
     }
     if (!result) throw new Error(`[${this.id}] aucune réponse du SDK`);
     if (result.subtype !== "success" || result.is_error) throw new Error(`[${this.id}] échec (${result.subtype}) : ${String(result.result ?? "").slice(0, 300)}`);
-    return {
-      providerId: this.id,
-      text: result.result ?? "",
-      model: Object.keys(result.modelUsage ?? {})[0] ?? this.o.model,
-      usage: {
-        inputTokens: result.usage?.input_tokens ?? 0,
-        outputTokens: result.usage?.output_tokens ?? 0,
-        // Abonnement : coût indicatif seulement ; clé API : coût réel calculé par le SDK.
-        costUsd: result.total_cost_usd ?? null,
-      },
-    };
+    // Abonnement : coût indicatif (équivalent API) ; clé API : coût réel calculé par le SDK.
+    return { providerId: this.id, text: result.result ?? "", ...sdkModelAndUsage(result, this.o.model) };
   }
 }
