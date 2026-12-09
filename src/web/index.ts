@@ -1,4 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import type { DatabaseSync } from "node:sqlite";
 import fastifyCookie from "@fastify/cookie";
 import fastifyFormbody from "@fastify/formbody";
@@ -12,6 +14,12 @@ import { ProviderOrderStore } from "../accounts/orders.js";
 import { RepoModeStore } from "../accounts/repo-mode.js";
 import type { Scope } from "../review/store.js";
 import { CSS, esc, layout } from "./html.js";
+
+/** Fichiers de polices servis sous /static/fonts/ (noms repris par les @font-face de html.ts). */
+const FONT_FILES: Record<string, string> = {
+  "newsreader.woff2": "@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2",
+  "jakarta.woff2": "@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2",
+};
 import { RateLimiter } from "./ratelimit.js";
 import { type Session, SessionStore } from "./sessions.js";
 
@@ -187,6 +195,22 @@ export function registerWeb(app: FastifyInstance, deps: WebDeps): WebContext {
     void reply.code(429).header("retry-after", "900").type("text/plain").send("Trop de tentatives, réessayez plus tard.");
     return true;
   };
+
+  // Polices du site (licence SIL OFL), servies depuis les paquets npm : aucun appel à un service tiers.
+  const fonts: Record<string, Buffer> = {};
+  const requireFont = createRequire(import.meta.url);
+  for (const [name, file] of Object.entries(FONT_FILES)) {
+    try {
+      fonts[name] = readFileSync(requireFont.resolve(file));
+    } catch {
+      // Police absente : le site retombe sur les polices système (voir --serif et --sans).
+    }
+  }
+  app.get("/static/fonts/:name", async (request, reply) => {
+    const buf = fonts[(request.params as { name: string }).name];
+    if (!buf) return reply.code(404).type("text/plain").send("Police inconnue");
+    return reply.type("font/woff2").header("cache-control", "public, max-age=604800, immutable").send(buf);
+  });
 
   app.get("/static/app.css", async (_req, reply) => reply.type("text/css").header("cache-control", "public, max-age=3600").send(CSS));
 

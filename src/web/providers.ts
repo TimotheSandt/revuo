@@ -199,11 +199,12 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
         const url = get(req, i.id, "url");
         const ev = envUrl(req, i);
         return (
-          `<div class="card"><div class="card-head"><div><h2>${esc(nameOf(req, i.id))}</h2><span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></div>` +
-          `<div>${i.id === first ? `${badge("Par défaut", "ok")} ` : ""}${miss.length ? badge(`Incomplet : ${miss.join(", ")}`, "warn") : badge("Prêt", "ok")}</div>` +
-          `</div><dl class="kv"><dt>Modèle</dt><dd>${model ? `<code>${esc(model)}</code>` : '<span class="error">aucun : choisissez-en un</span>'}</dd>` +
-          `<dt>Clé</dt><dd>${get(req, i.id, "key") ? "Enregistrée" : keyOptional(i.p) ? '<span class="muted">aucune (facultative)</span>' : '<span class="error">Absente</span>'}</dd>` +
-          (urlVarOf(i.p) ? `<dt>Adresse</dt><dd>${url ? esc(hostOf(url)) : ev ? `<code>${urlVarOf(i.p)}</code> <span class="muted">(.env)</span>` : '<span class="error">absente</span>'}</dd>` : "") +
+          `<div class="card"><div class="card-head"><div class="prov-title"><span class="mono ${esc(t.id)}" aria-hidden="true">${esc(t.title.charAt(0))}</span>` +
+          `<div><h2>${esc(nameOf(req, i.id))}</h2><span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></div></div>` +
+          `<div>${i.id === first ? `${badge("Par défaut", "accent")} ` : ""}${miss.length ? badge(`Incomplet : ${miss.join(", ")}`, "warn") : badge("Prêt", "ok")}</div>` +
+          `</div><dl class="tiles"><div><dt>Modèle</dt><dd>${model ? `<code>${esc(model)}</code>` : '<span class="error">aucun : choisissez-en un</span>'}</dd></div>` +
+          `<div><dt>Clé</dt><dd>${get(req, i.id, "key") ? "Enregistrée" : keyOptional(i.p) ? '<span class="muted">aucune (facultative)</span>' : '<span class="error">Absente</span>'}</dd></div>` +
+          (urlVarOf(i.p) ? `<div><dt>Adresse</dt><dd>${url ? esc(hostOf(url)) : ev ? `<code>${urlVarOf(i.p)}</code> <span class="muted">(.env)</span>` : '<span class="error">absente</span>'}</dd></div>` : "") +
           `</dl><div class="actions"><a class="button secondary small" href="/app/providers/${esc(i.id)}">Modifier</a>` +
           (i.id !== first ? move(csrf, i.id, "top", "Définir par défaut") : "") +
           `<form method="post" action="/app/providers/${esc(i.id)}/remove" class="inline">${csrfField(csrf)}<button type="submit" class="danger small">Supprimer</button></form></div></div>`
@@ -212,7 +213,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
       .join("");
     const usable = new Set(ctx.credentials.providers(ownerOf(req), inOrder).map((p) => p.id));
     const order =
-      `<div class="card"><h2>Ordre de repli</h2>` +
+      `<div class="card"><h2 class="cap">Ordre de repli</h2>` +
       `<p class="hint">Le premier est le fournisseur par défaut de ${admin ? "l'instance" : "vos dépôts"} ; en cas d'échec, le suivant prend le relais. ` +
       `Un dépôt peut choisir un autre fournisseur (page Dépôts, réglages du dépôt).</p>` +
       (inOrder.length
