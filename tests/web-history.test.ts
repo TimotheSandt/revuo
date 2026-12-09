@@ -6,7 +6,7 @@ import type { InstallationApi } from "../src/github/app.js";
 import { ReviewService } from "../src/review/service.js";
 import { ReviewStore } from "../src/review/store.js";
 import { DIFF } from "./fixtures.js";
-import { Browser, enroll, makeApp, masterKey } from "./web-helpers.js";
+import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
 type Db = ReturnType<typeof openDb>;
 function seed(db: Db) {
@@ -98,6 +98,30 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
       expect(r.statusCode).toBe(200); // repli sur 30 jours
       expect(r.body).toContain("<strong>30 jours</strong>");
     }
+  });
+
+  it("relance une revue depuis sa page, jeton CSRF exigé", async () => {
+    const rerunReview = vi.fn<(repo: string, pr: number, by: string) => "queued" | "disabled" | "no-installation">(() => "queued");
+    const t = makeApp({}, undefined, { rerunReview });
+    seed(t.db);
+    t.secrets.set("github_app_slug", "revuo-test");
+    const b = new Browser(t.app);
+    await enroll(b, t.clock);
+    const page = await b.get("/app/reviews/4");
+    expect(page.body).toContain('action="/app/reviews/4/rerun"');
+    expect(page.body).toContain("@revuo-test review");
+    expect((await b.post("/app/reviews/4/rerun", {})).statusCode).toBe(403);
+    const r = await b.post("/app/reviews/4/rerun", { _csrf: csrfOf(page.body) });
+    expect(r.body).toContain("Revue relancée");
+    expect(rerunReview).toHaveBeenCalledWith("o/b", 3, "timothe");
+    expect((await b.post("/app/reviews/999/rerun", { _csrf: csrfOf(page.body) })).statusCode).toBe(404);
+    rerunReview.mockReturnValueOnce("disabled");
+    expect((await b.post("/app/reviews/4/rerun", { _csrf: csrfOf(page.body) })).body).toContain("désactivée");
+  });
+
+  it("sans relance câblée, pas de bouton", async () => {
+    const { b } = await ready();
+    expect((await b.get("/app/reviews/4")).body).not.toContain("/rerun");
   });
 
   it("exige la connexion complète", async () => {

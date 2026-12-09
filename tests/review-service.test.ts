@@ -20,7 +20,7 @@ const answer = JSON.stringify({
   ],
 });
 
-function setup(envOver: Record<string, string> = {}, providerText = answer) {
+function setup(envOver: Record<string, string> = {}, providerText = answer, extra: { ownership?: ConstructorParameters<typeof ReviewService>[0]["ownership"]; enabled?: boolean } = {}) {
   const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey, ...envOver });
   const store = new ReviewStore(openDb(":memory:"));
   const api = {
@@ -40,7 +40,8 @@ function setup(envOver: Record<string, string> = {}, providerText = answer) {
     providers: () => [provider],
     getApi: async () => api as unknown as InstallationApi,
     botSlug: () => "revuo",
-    settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }),
+    settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"], ...(extra.enabled === false ? { enabled: false } : {}) }),
+    ownership: extra.ownership,
   });
   return { service, api, store, complete };
 }
@@ -196,10 +197,36 @@ describe("ReviewService : mentions", () => {
     expect((s.api.createIssueComment.mock.calls[1] as unknown as [string, number, string])[2]).not.toContain("n'a pas pu répondre");
   });
 
+  it("« @revuo full review » relance aussi une revue", async () => {
+    await c.service.handle("pull_request", "d1", prEvent());
+    await c.service.handle("issue_comment", "d2", commentEvent("@revuo full review"));
+    expect(c.api.createReview).toHaveBeenCalledTimes(2);
+  });
+
   it("« @revuo[bot] relis » relance une revue (la mention est retirée en entier)", async () => {
     await c.service.handle("pull_request", "d1", prEvent());
     await c.service.handle("issue_comment", "d2", commentEvent("@revuo[bot] relis"));
     expect(c.api.createReview).toHaveBeenCalledTimes(2);
     expect(c.complete).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ReviewService : relance depuis le site", () => {
+  const ownership = {
+    byAccount: (a: string) => (a === "o" ? { id: 9, accountLogin: "o", ownerId: null } : undefined),
+    ownerOf: () => null, record: vi.fn(), remove: vi.fn(),
+  } as unknown as NonNullable<ConstructorParameters<typeof ReviewService>[0]["ownership"]>;
+
+  it("relit de nouveau un commit déjà relu, trace « site »", async () => {
+    const s = setup({}, answer, { ownership });
+    await s.service.handle("pull_request", "d1", prEvent());
+    expect(s.service.rerun("o/r", 1, "timothe")).toBe("queued");
+    await vi.waitFor(() => expect(s.api.createReview).toHaveBeenCalledTimes(2));
+    expect(s.store.list({ limit: 1, offset: 0 }).rows[0]).toMatchObject({ trigger: "site", status: "done" });
+  });
+
+  it("refuse sans installation ou dépôt désactivé", () => {
+    expect(setup({}, answer, { ownership }).service.rerun("x/r", 1, "t")).toBe("no-installation");
+    expect(setup({}, answer, { ownership, enabled: false }).service.rerun("o/r", 1, "t")).toBe("disabled");
   });
 });
