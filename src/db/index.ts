@@ -152,6 +152,10 @@ const MIGRATIONS: Migration[] = [
    ALTER TABLE users ADD COLUMN provider_order TEXT`,
   // REP-01 : « Tous les dépôts » du compte (1 = tout dépôt installé est relu, 0 = seulement ceux ajoutés à la main).
   `ALTER TABLE users ADD COLUMN all_repos INTEGER NOT NULL DEFAULT 1`,
+  // WEB-12 : texte complet et suggestion de chaque remarque, affichés sur la page d'une revue (NULL pour les revues antérieures) ; index pour compter les remarques par gravité dans les listes.
+  `ALTER TABLE findings ADD COLUMN body TEXT;
+   ALTER TABLE findings ADD COLUMN suggestion TEXT;
+   CREATE INDEX idx_findings_review ON findings(review_id, severity)`,
 ];
 
 /**
