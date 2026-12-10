@@ -36,6 +36,27 @@ describe("ReviewStore : lecture et agrégats", () => {
     expect(s.repos()).toEqual(["o/a", "o/b", "o/c"]);
   });
 
+  it("compte les remarques par gravité et garde le texte complet et la suggestion (WEB-12)", () => {
+    const db = openDb(":memory:");
+    seed(db);
+    const s = new ReviewStore(db);
+    s.addFindings(3, [
+      { path: "a.ts", line: 1, severity: "major", title: "M1", placed: true, body: "Corps <i>complet</i>", suggestion: "const x = 1;" },
+      { path: "a.ts", line: 2, severity: "major", title: "M2", placed: false, body: "B", suggestion: undefined },
+      { path: "a.ts", line: 3, severity: "nit", title: "N", placed: true, body: "x".repeat(30_000) },
+    ]);
+    const rows = s.list({ limit: 10, offset: 0 }).rows;
+    expect(rows.find((r) => r.id === 1)!.counts).toEqual({ critical: 1, major: 0, minor: 1, nit: 0 });
+    expect(rows.find((r) => r.id === 3)!.counts).toEqual({ critical: 0, major: 2, minor: 0, nit: 1 });
+    expect(rows.find((r) => r.id === 5)!.counts).toEqual({ critical: 0, major: 0, minor: 0, nit: 0 });
+    const f = s.get(3)!.findings;
+    expect(f[0]).toMatchObject({ body: "Corps <i>complet</i>", suggestion: "const x = 1;", placed: true });
+    expect(f[1]).toMatchObject({ suggestion: null });
+    expect(f[2]!.body).toHaveLength(20_000);
+    // Revue antérieure : détails absents.
+    expect(s.get(1)!.findings[0]).toMatchObject({ body: null, suggestion: null });
+  });
+
   it("agrège par fournisseur, dépôt et mois, avec les appels sans coût", () => {
     const db = openDb(":memory:");
     seed(db);
@@ -81,6 +102,30 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect((await b.get("/app/reviews/4")).body).toContain("quota &lt;atteint&gt;");
     expect((await b.get("/app/reviews/999")).statusCode).toBe(404);
     expect((await b.get("/app/reviews/abc")).statusCode).toBe(404);
+  });
+
+  it("chaque remarque a ses détails repliés, les listes montrent les gravités (WEB-12)", async () => {
+    const { b, db } = await ready();
+    new ReviewStore(db).addFindings(3, [
+      { path: "src/z.ts", line: 4, severity: "major", title: "Fuite", placed: true, body: "Le <script>fichier</script> reste ouvert.", suggestion: "fd.close();" },
+    ]);
+    const d = await b.get("/app/reviews/3");
+    expect(d.body).toContain("<details><summary>Détails</summary>");
+    expect(d.body).not.toContain("<details open");
+    expect(d.body).toContain("Le &lt;script&gt;fichier&lt;/script&gt; reste ouvert.");
+    expect(d.body).toContain("fd.close();");
+    expect(d.body).toContain('<span class="badge warn">majeure</span>');
+    // Revue antérieure : le bouton existe et explique l'absence de détails.
+    expect((await b.get("/app/reviews/1")).body).toContain("Détails non conservés");
+    const hist = await b.get("/app/reviews");
+    expect(hist.body).toContain("<th>Remarques</th>");
+    expect(hist.body).toContain('class="badge bad sev-critical" title="1 remarque(s) critique">1 critique</span>');
+    expect(hist.body).toContain("1 mineure</span>");
+    expect(hist.body).toContain("1 majeure</span>");
+    expect(hist.body).toContain("aucune remarque"); // revue publiée sans remarque (o/c)
+    const dash = await b.get("/app");
+    expect(dash.body).toContain("1 critique</span>");
+    expect(dash.body).toContain("1 majeure</span>");
   });
 
   it("la page Coûts respecte la période", async () => {
@@ -177,5 +222,22 @@ describe("les réponses aux mentions sont tracées sans gêner l'incrémental", 
     await expect(svc.reviewPull(1, "o/r", 1, "pull_request:opened", false)).rejects.toThrow("GitHub 500");
     expect(store.list({ limit: 1, offset: 0 }).rows[0]).toMatchObject({ status: "failed", provider: "p", inputTokens: 7, costUsd: 0.05 });
     expect(store.usage("provider")[0]).toMatchObject({ key: "p", failed: 1, cost: 0.05 });
+  });
+
+  it("enregistre le texte complet et la suggestion des remarques publiées (WEB-12)", async () => {
+    const env = loadEnv({ PUBLIC_URL: "https://x.example", MASTER_KEY: masterKey });
+    const store = new ReviewStore(openDb(":memory:"));
+    const api = {
+      getPull: vi.fn(async () => ({ number: 1, title: "T", body: "", draft: false, state: "open", user: { login: "alice", type: "User" }, base: { ref: "main" }, head: { sha: "s1", ref: "f" } })),
+      getDiff: vi.fn(async () => DIFF), compareDiff: vi.fn(async () => DIFF), getFile: vi.fn(async () => undefined), listTree: vi.fn(async () => []),
+      createReview: vi.fn(async () => ({ id: 1 })), createIssueComment: vi.fn(async () => ({ id: 2 })), reactToComment: vi.fn(async () => undefined),
+    };
+    const out = { summary: "S", verdict: "comment", findings: [{ path: "src/a.ts", line: 2, severity: "high", title: "T", body: "Corps long", suggestion: "const a = 3;" }] };
+    const complete = vi.fn(async () => ({ text: JSON.stringify(out), model: "m", usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } }));
+    const svc = new ReviewService({ env, store, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, providers: () => [{ id: "p", complete }], getApi: async () => api as unknown as InstallationApi, botSlug: () => "revuo", settings: () => ({ ...globalSettings(env), allowedAuthors: ["alice"] }) });
+    await svc.reviewPull(1, "o/r", 1, "pull_request:opened", false);
+    const row = store.list({ limit: 1, offset: 0 }).rows[0]!;
+    expect(row.counts).toEqual({ critical: 0, major: 1, minor: 0, nit: 0 });
+    expect(store.get(row.id)!.findings).toEqual([{ path: "src/a.ts", line: 2, severity: "major", title: "T", placed: true, body: "Corps long", suggestion: "const a = 3;" }]);
   });
 });
