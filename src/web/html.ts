@@ -170,6 +170,11 @@ ul.reviews .what{flex:1 1 16rem;min-width:0}ul.reviews .what a{font-family:var(-
 ul.reviews .meta{font-size:.83rem;color:var(--muted)}
 dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:.4rem 1rem;margin:.5rem 0}dl.kv dt{color:var(--muted)}dl.kv dd{margin:0}
 details>summary{cursor:pointer;font-weight:700;margin:.2rem 0}details[open]>summary{margin-bottom:.8rem}
+.sev{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.3rem}td .sev{margin:0}
+ul.findings{list-style:none;padding:0;margin:0}ul.findings li.card{padding:1rem 1.3rem;margin-bottom:.8rem}
+.finding-head{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}ul.findings .meta{font-size:.83rem;color:var(--muted);margin:.3rem 0 .5rem}
+ul.findings details>summary{display:inline-flex;font-size:.85rem;padding:.25rem .9rem;border-radius:999px;background:var(--soft);box-shadow:inset 0 0 0 1px var(--line)}
+ul.findings details>summary:hover{background:var(--line)}ul.findings pre code{background:none;padding:0}
 .repo-name{font-family:var(--serif);font-size:1.12rem;color:var(--fg);text-decoration:none}.repo-name:hover{color:var(--accent)}
 `;
 

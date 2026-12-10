@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { ReviewStore, type ReviewRow, type UsageRow } from "../review/store.js";
-import { csrfField, esc } from "./html.js";
+import { SEVERITIES } from "../review/schema.js";
+import { ReviewStore, type ReviewRow, type FindingRecord, type SeverityCounts, type UsageRow } from "../review/store.js";
+import { badge, csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
 
 const PAGE = 50;
@@ -14,19 +15,39 @@ const cost = (r: { provider: string | null; costUsd: number | null }) =>
   isSubscription(r.provider) && r.costUsd !== null
     ? `<span title="Abonnement : non facturé à l'usage. Coût équivalent si l'appel avait été payé avec une clé API.">≈ ${usd(r.costUsd)} (équiv. API)</span>`
     : usd(r.costUsd);
+/** Gravités du schéma des remarques (`SEVERITIES`), libellé et couleur de pastille. */
+const SEVERITY: Record<(typeof SEVERITIES)[number], { label: string; plural: string; kind: "bad" | "warn" | "off" }> = {
+  critical: { label: "critique", plural: "critiques", kind: "bad" },
+  major: { label: "majeure", plural: "majeures", kind: "warn" },
+  minor: { label: "mineure", plural: "mineures", kind: "off" },
+  nit: { label: "détail", plural: "détails", kind: "off" },
+};
+const severityBadge = (s: string) => (Object.hasOwn(SEVERITY, s) ? badge(SEVERITY[s as keyof typeof SEVERITY].label, SEVERITY[s as keyof typeof SEVERITY].kind) : badge(s));
+
+/** Remarques par gravité d'une revue publiée, de la plus grave à la plus légère ; rien pour une revue en cours, en échec ou une question. */
+function severitySummary(r: ReviewRow & { counts: SeverityCounts }): string {
+  if (r.kind !== "review" || r.status !== "done") return "";
+  const parts = SEVERITIES.filter((k) => r.counts[k] > 0).map((k) => {
+    const c = r.counts[k];
+    const sv = SEVERITY[k];
+    return `<span class="badge ${sv.kind} sev-${k}" title="${c} remarque(s) ${sv.label}">${c} ${c > 1 ? sv.plural : sv.label}</span>`;
+  });
+  return `<span class="sev">${parts.length ? parts.join("") : badge("aucune remarque", "ok")}</span>`;
+}
+
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
-function reviewTable(rows: ReviewRow[]): string {
+function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   return (
-    `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
+    `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Remarques</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
     rows
       .map(
         (r) =>
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
           `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td>` +
-          `<td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
+          `<td>${severitySummary(r)}</td><td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
     `</tbody></table></div>`
@@ -34,7 +55,7 @@ function reviewTable(rows: ReviewRow[]): string {
 }
 
 /** Liste compacte des revues (tableau de bord). */
-function reviewList(rows: ReviewRow[]): string {
+function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   const st: Record<string, string> = { done: '<span class="badge ok">Publiée</span>', failed: '<span class="badge bad">Échec</span>', running: '<span class="badge warn">En cours</span>' };
   return (
@@ -43,7 +64,7 @@ function reviewList(rows: ReviewRow[]): string {
       .map(
         (r) =>
           `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
-          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${cost(r)}</div></div>` +
+          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${cost(r)}</div>${severitySummary(r)}</div>` +
           `${st[r.status] ?? `<span class="badge">${esc(r.status)}</span>`}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
       )
       .join("") +
@@ -67,6 +88,20 @@ function usageTable(title: string, rows: UsageRow[]): string {
     rows.map((r) => line(esc(r.key), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost })).join("") +
     (rows.length > 1 ? line("Total", tot, true) : "") +
     `</tbody></table></section>`
+  );
+}
+
+/** Une remarque de la page d'une revue : en-tête visible, texte complet et suggestion repliés derrière « Détails » (WEB-12). */
+function findingItem(f: FindingRecord): string {
+  const details =
+    f.body || f.suggestion
+      ? (f.body ? `<pre class="finding-body">${esc(f.body)}</pre>` : "") +
+        (f.suggestion ? `<p class="cap">Suggestion</p><pre class="finding-suggestion"><code>${esc(f.suggestion)}</code></pre>` : "")
+      : `<p class="muted">Détails non conservés : cette revue est antérieure à leur enregistrement. Consultez la PR sur GitHub.</p>`;
+  return (
+    `<li class="card"><div class="finding-head">${severityBadge(f.severity)}<strong>${esc(f.title)}</strong></div>` +
+    `<div class="meta"><code>${esc(f.path)}:${f.line}</code> · ${f.placed ? "sur la ligne" : "dans le résumé"}</div>` +
+    `<details><summary>Détails</summary>${details}</details></li>`
   );
 }
 
@@ -148,11 +183,9 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length
-        ? `<h2>Remarques (${findings.length})</h2><div class="card table-card"><table><thead><tr><th>Gravité</th><th>Emplacement</th><th>Titre</th><th>Placée</th></tr></thead><tbody>` +
-          findings
-            .map((f) => `<tr><td>${esc(f.severity)}</td><td><code>${esc(f.path)}:${f.line}</code></td><td>${esc(f.title)}</td><td>${f.placed ? "sur la ligne" : "dans le résumé"}</td></tr>`)
-            .join("") +
-          `</tbody></table></div>`
+        ? `<h2>Remarques (${findings.length})</h2><ul class="findings">` +
+          findings.map(findingItem).join("") +
+          `</ul>`
         : "");
     return render(reply, `Revue #${r.id}`, body, req);
   });

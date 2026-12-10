@@ -275,8 +275,8 @@ export class ReviewService {
       });
       await this.publish(api, repo, number, sha, plan);
       this.d.store.addFindings(reviewId, [
-        ...plan.placed.map((f) => ({ path: f.path, line: f.line, severity: f.severity, title: f.title, placed: true })),
-        ...plan.unplaced.map((f) => ({ path: f.path, line: f.line, severity: f.severity, title: f.title, placed: false })),
+        ...plan.placed.map((f) => ({ path: f.path, line: f.line, severity: f.severity, title: f.title, placed: true, body: f.body, suggestion: f.suggestion })),
+        ...plan.unplaced.map((f) => ({ path: f.path, line: f.line, severity: f.severity, title: f.title, placed: false, body: f.body, suggestion: f.suggestion })),
       ]);
       this.d.store.finish(reviewId, { provider: res.providerId, model: res.model, usage: res.usage, summary: out.summary });
       this.d.log.info({ repo, number, sha, provider: res.providerId, findings: out.findings.length }, "revue publiée");

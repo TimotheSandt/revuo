@@ -7,6 +7,22 @@ export interface FindingRecord {
   severity: string;
   title: string;
   placed: boolean;
+  /** Texte complet de la remarque ; null pour une revue antérieure à WEB-12 (non conservé). */
+  body?: string | null;
+  /** Correction proposée, s'il y en a une. */
+  suggestion?: string | null;
+}
+
+/** Plafond d'un texte de remarque conservé en base : un modèle bavard ne fait pas grossir la base sans limite. */
+const MAX_FINDING_TEXT = 20_000;
+const clip = (s: string | null | undefined) => (s ? s.slice(0, MAX_FINDING_TEXT) : null);
+
+/** Nombre de remarques par gravité (échelle de `SEVERITIES`), pour juger une revue d'un coup d'œil. */
+export interface SeverityCounts {
+  critical: number;
+  major: number;
+  minor: number;
+  nit: number;
 }
 
 /** Restriction aux revues des dépôts d'un compte (USR-02). */
@@ -98,8 +114,8 @@ export class ReviewStore {
   }
 
   addFindings(reviewId: number, findings: FindingRecord[]): void {
-    const st = this.db.prepare("INSERT INTO findings (review_id, path, line, severity, title, placed) VALUES (?,?,?,?,?,?)");
-    for (const f of findings) st.run(reviewId, f.path, f.line, f.severity, f.title, f.placed ? 1 : 0);
+    const st = this.db.prepare("INSERT INTO findings (review_id, path, line, severity, title, placed, body, suggestion) VALUES (?,?,?,?,?,?,?,?)");
+    for (const f of findings) st.run(reviewId, f.path, f.line, f.severity, f.title, f.placed ? 1 : 0, clip(f.body), clip(f.suggestion));
   }
 
   /** Constats déjà signalés sur cette PR (pour éviter les doublons aux revues suivantes). */
@@ -117,7 +133,7 @@ export class ReviewStore {
   // `scope` (USR-02) : revues des dépôts d'un compte ; undefined = tout (administrateur).
 
   /** Revues les plus récentes d'abord, filtrables par dépôt et statut. */
-  list(f: { repo?: string; status?: string; limit: number; offset: number; scope?: Scope }): { rows: ReviewRow[]; total: number } {
+  list(f: { repo?: string; status?: string; limit: number; offset: number; scope?: Scope }): { rows: (ReviewRow & { counts: SeverityCounts })[]; total: number } {
     const where: string[] = [];
     const args: (string | number)[] = [];
     if (f.scope) {
@@ -135,9 +151,12 @@ export class ReviewStore {
     const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM reviews ${w}`).get(...args) as { n: number }).n);
     const rows = this.db
-      .prepare(`SELECT ${REVIEW_COLS} FROM reviews ${w} ORDER BY id DESC LIMIT ? OFFSET ?`)
-      .all(...args, f.limit, f.offset) as unknown as ReviewRow[];
-    return { rows, total };
+      .prepare(`SELECT ${REVIEW_COLS}, ${COUNT_COLS} FROM reviews ${w} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...args, f.limit, f.offset) as unknown as (ReviewRow & SeverityCounts)[];
+    return {
+      rows: rows.map(({ critical, major, minor, nit, ...r }) => ({ ...r, counts: { critical, major, minor, nit } })),
+      total,
+    };
   }
 
   get(id: number, scope?: Scope): (ReviewRow & { findings: FindingRecord[] }) | undefined {
@@ -146,8 +165,11 @@ export class ReviewStore {
       : this.db.prepare(`SELECT ${REVIEW_COLS} FROM reviews WHERE id = ?`).get(id)) as ReviewRow | undefined;
     if (!row) return undefined;
     const findings = (this.db
-      .prepare("SELECT path, line, severity, title, placed FROM findings WHERE review_id = ? ORDER BY id")
-      .all(id) as { path: string; line: number; severity: string; title: string; placed: number }[]).map((r) => ({ ...r, placed: r.placed === 1 }));
+      .prepare("SELECT path, line, severity, title, placed, body, suggestion FROM findings WHERE review_id = ? ORDER BY id")
+      .all(id) as { path: string; line: number; severity: string; title: string; placed: number; body: string | null; suggestion: string | null }[]).map((r) => ({
+      ...r,
+      placed: r.placed === 1,
+    }));
     return { ...row, findings };
   }
 
@@ -180,6 +202,11 @@ export class ReviewStore {
 
 const REVIEW_COLS =
   "id, repo, pr_number AS prNumber, head_sha AS headSha, trigger, kind, status, provider, model, input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd, summary, error, started_at AS startedAt, finished_at AS finishedAt";
+
+/** Remarques par gravité d'une revue (sous-requêtes servies par l'index `idx_findings_review`). */
+const COUNT_COLS = (["critical", "major", "minor", "nit"] as const)
+  .map((k) => `(SELECT COUNT(*) FROM findings f WHERE f.review_id = reviews.id AND f.severity = '${k}') AS ${k}`)
+  .join(", ");
 
 export interface ReviewRow {
   id: number;
