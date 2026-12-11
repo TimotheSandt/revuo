@@ -163,6 +163,8 @@ ol.order{list-style:none;padding:0;margin:.75rem 0;counter-reset:o;display:flex;
 ol.order li{counter-increment:o;display:flex;align-items:center;gap:.75rem;padding:.6rem .8rem;border-radius:14px;background:var(--soft)}
 ol.order li::before{content:counter(o);font:500 1.6rem/1 var(--serif);color:var(--accent);min-width:1.4rem;text-align:center}
 ol.order .grow{flex:1;min-width:0}
+.chips{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0 1rem}
+button.chip{min-height:2.1rem;padding:.3rem .95rem;font-size:.85rem;font-weight:600;background:var(--panel);color:var(--fg);box-shadow:inset 0 0 0 1.5px var(--line)}button.chip:hover{box-shadow:inset 0 0 0 1.5px var(--accent);color:var(--accent-fg);background:var(--accent-soft)}
 ul.reviews{list-style:none;margin:.4rem 0 0;padding:0}
 ul.reviews li{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;padding:.85rem 0;border-top:1px solid var(--line)}
 ul.reviews li:first-child{border-top:0}

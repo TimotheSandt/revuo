@@ -7,6 +7,7 @@ import { publicUrlProblem } from "../providers/public-fetch.js";
 import { badge, csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
 import { fetchModels } from "./models.js";
+import { applyOrderOp, isOrderOp, opText, orderEditor, type OrderOp } from "./order-editor.js";
 
 /**
  * Nom du secret d'un réglage pour le compte connecté : réglages de l'instance pour un administrateur,
@@ -19,10 +20,33 @@ const secretFor = (req: AuthedRequest, providerId: string, item: ProviderItem = 
 export const ownerSecretName = (ctx: WebContext, ownerId: number | null, providerId: string, item: ProviderItem) =>
   ctx.credentials.usesInstance(ownerId) ? instanceSecretName(providerId, item) : userSecretName(ownerId!, providerId, item);
 
-/** Nom affiché d'un fournisseur : le nom libre donné à l'ajout, sinon le nom de son type. */
+/**
+ * Nom d'un fournisseur sans nom libre ni type enregistré (fournisseur supprimé depuis, revue ancienne) : le nom du type
+ * déduit de l'identifiant (`ollama-2` → « Ollama 2 »), sinon l'identifiant.
+ */
+export function fallbackProviderName(providerId: string): string {
+  const direct = providerType(providerId)?.title;
+  if (direct) return direct;
+  const m = /^(.+)-(\d+)$/.exec(providerId);
+  const title = m ? providerType(m[1]!)?.title : undefined;
+  return title ? `${title} ${m![2]}` : providerId;
+}
+
+/** Nom affiché d'un fournisseur (WEB-13) : le nom libre donné à l'ajout, sinon le nom de son type. */
 export function providerName(ctx: WebContext, ownerId: number | null, providerId: string): string {
   const type = instanceType(ctx.deps.secrets, (id) => ownerSecretName(ctx, ownerId, id, "type"), providerId);
-  return ctx.deps.secrets.get(ownerSecretName(ctx, ownerId, providerId, "name")) ?? (type && providerType(type)?.title) ?? providerId;
+  return ctx.deps.secrets.get(ownerSecretName(ctx, ownerId, providerId, "name")) ?? (type && providerType(type)?.title) ?? fallbackProviderName(providerId);
+}
+
+/** Noms affichés d'une page, lus une seule fois par compte et identifiant. */
+export function providerNamer(ctx: WebContext): (ownerId: number | null, providerId: string) => string {
+  const cache = new Map<string, string>();
+  return (ownerId, providerId) => {
+    const k = `${ownerId ?? "instance"}:${providerId}`;
+    let v = cache.get(k);
+    if (v === undefined) cache.set(k, (v = providerName(ctx, ownerId, providerId)));
+    return v;
+  };
 }
 
 /** Identifiants de fournisseurs valides pour un compte (null = instance) : les types, et ses fournisseurs supplémentaires (PRV-10). */
@@ -127,7 +151,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const envOnly = KNOWN_PROVIDERS.filter((p) => !stored.includes(p.id) && envUrl(req, { id: p.id, type: p.id, p }) !== undefined).map((p) => p.id as string);
     return [...envOnly, ...stored].map((id) => inst(req, id)).filter((i): i is Inst => i !== undefined);
   };
-  const nameOf = (req: AuthedRequest, id: string) => get(req, id, "name") ?? providerType(inst(req, id)?.type ?? id)?.title ?? id;
+  const nameOf = (req: AuthedRequest, id: string) => get(req, id, "name") ?? providerType(inst(req, id)?.type ?? id)?.title ?? fallbackProviderName(id);
   const modelOf = (req: AuthedRequest, i: Inst) => get(req, i.id, "model") ?? env[i.p.modelVar];
 
   /** Ce qui manque pour que le fournisseur serve ; vide = prêt. */
@@ -181,9 +205,9 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     return { models: providerType(i.type)?.models ?? [], live: false };
   };
 
-  const move = (csrf: string, id: string, op: string, label: string, disabled = false, cls = "secondary small") =>
+  const move = (csrf: string, id: string, op: OrderOp, label: string, disabled = false, cls = "secondary small") =>
     `<form method="post" action="/app/providers/order/move" class="inline">${csrfField(csrf)}<input type="hidden" name="id" value="${esc(id)}">` +
-    `<input type="hidden" name="op" value="${op}"><button type="submit" class="${cls}"${disabled ? " disabled" : ""} title="${esc(label)}">${op === "up" ? "↑" : op === "down" ? "↓" : esc(label)}</button></form>`;
+    `<input type="hidden" name="op" value="${op}"><button type="submit" class="${cls}"${disabled ? " disabled" : ""} title="${esc(label)}" aria-label="${esc(label)}">${opText(op, label)}</button></form>`;
 
   const listPage = (req: AuthedRequest, notice = "") => {
     const csrf = req.session.csrf;
@@ -200,7 +224,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
         const ev = envUrl(req, i);
         return (
           `<div class="card"><div class="card-head"><div class="prov-title"><span class="mono ${esc(t.id)}" aria-hidden="true">${esc(t.title.charAt(0))}</span>` +
-          `<div><h2>${esc(nameOf(req, i.id))}</h2><span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></div></div>` +
+          `<div><h2>${esc(nameOf(req, i.id))}</h2><span class="muted">${esc(t.title)}</span></div></div>` +
           `<div>${i.id === first ? `${badge("Par défaut", "accent")} ` : ""}${miss.length ? badge(`Incomplet : ${miss.join(", ")}`, "warn") : badge("Prêt", "ok")}</div>` +
           `</div><dl class="tiles"><div><dt>Modèle</dt><dd>${model ? `<code>${esc(model)}</code>` : '<span class="error">aucun : choisissez-en un</span>'}</dd></div>` +
           `<div><dt>Clé</dt><dd>${get(req, i.id, "key") ? "Enregistrée" : keyOptional(i.p) ? '<span class="muted">aucune (facultative)</span>' : '<span class="error">Absente</span>'}</dd></div>` +
@@ -216,23 +240,18 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
       `<div class="card"><h2 class="cap">Ordre de repli</h2>` +
       `<p class="hint">Le premier est le fournisseur par défaut de ${admin ? "l'instance" : "vos dépôts"} ; en cas d'échec, le suivant prend le relais. ` +
       `Un dépôt peut choisir un autre fournisseur (page Dépôts, réglages du dépôt).</p>` +
-      (inOrder.length
-        ? `<ol class="order">${inOrder
-            .map(
-              (id, n) =>
-                `<li><span class="grow"><strong>${esc(nameOf(req, id))}</strong> <span class="muted">${esc(id)}</span>${usable.has(id) ? "" : ` ${badge("non configuré", "warn")}`}</span>` +
-                move(csrf, id, "up", "Monter", n === 0) +
-                move(csrf, id, "down", "Descendre", n === inOrder.length - 1) +
-                move(csrf, id, "remove", "Retirer de l'ordre", false, "link") +
-                `</li>`,
-            )
-            .join("")}</ol>`
-        : `<p class="muted">Aucun fournisseur dans l'ordre.</p>`) +
-      (outside.length
-        ? `<p class="hint">Hors de l'ordre (jamais utilisés) : ${outside.map((id) => `${esc(nameOf(req, id))} ${move(csrf, id, "add", "Ajouter à l'ordre")}`).join(" ")}</p>`
-        : "") +
+      orderEditor({
+        inOrder,
+        outside,
+        name: (id) => nameOf(req, id),
+        unusable: (id) => !usable.has(id),
+        button: (id, op, label, disabled, cls) => move(csrf, id, op, label, disabled, cls),
+        empty: "Aucun fournisseur dans l'ordre.",
+        outsideHint: "Hors de l'ordre (jamais utilisés) : cliquez pour ajouter en fin d'ordre.",
+      }) +
       `<details><summary>Saisie manuelle</summary><form method="post" action="/app/providers/order">${csrfField(csrf)}` +
       `<label for="order">Identifiants séparés par des espaces ou des virgules (vide = tous)</label>` +
+      `<p class="hint">${[...inOrder, ...outside].map((id) => `${esc(nameOf(req, id))} : <code>${esc(id)}</code>`).join(", ")}</p>` +
       `<input id="order" name="order" size="60" value="${esc(saved?.join(" ") ?? "")}" placeholder="${esc(inOrder.join(" "))}">` +
       `<div class="actions"><button type="submit">Enregistrer</button></div></form></details></div>`;
     return (
@@ -349,7 +368,7 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
       `<div class="card"><h2>Supprimer</h2><p class="hint">Retire le nom, la clé, le modèle et l'adresse de ce fournisseur, et le retire de l'ordre de repli.</p>` +
         `<form method="post" action="${base}/remove">${csrfField(csrf)}<button type="submit" class="danger">Supprimer ce fournisseur</button></form></div>`,
     );
-    return notice + `<p><a href="/app/providers">← Fournisseurs</a> · <span class="muted">${esc(t.title)} · <code>${esc(i.id)}</code></span></p>` + parts.join("");
+    return notice + `<p><a href="/app/providers">← Fournisseurs</a> · <span class="muted">${esc(t.title)}</span></p>` + parts.join("");
   };
 
   const showEdit = (req: unknown, reply: Parameters<typeof render>[0], i: Inst, notice = "", status = 200) =>
@@ -407,17 +426,9 @@ export function registerProviderPages(app: FastifyInstance, ctx: WebContext): vo
     const r = req as AuthedRequest;
     const { id, op } = req.body as { id?: unknown; op?: unknown };
     const { inOrder, outside } = orderView(r);
-    const list = [...inOrder];
-    const n = typeof id === "string" ? list.indexOf(id) : -1;
-    if (op === "add" && typeof id === "string" && outside.includes(id)) list.push(id);
-    else if (op === "top" && typeof id === "string" && (n >= 0 || outside.includes(id))) {
-      if (n >= 0) list.splice(n, 1);
-      list.unshift(id);
-    } else if (n < 0) return show(req, reply, error("Fournisseur absent de l'ordre."), 400);
-    else if (op === "up" && n > 0) [list[n - 1], list[n]] = [list[n]!, list[n - 1]!];
-    else if (op === "down" && n < list.length - 1) [list[n + 1], list[n]] = [list[n]!, list[n + 1]!];
-    else if (op === "remove") list.splice(n, 1);
-    else if (op !== "up" && op !== "down") return show(req, reply, error("Opération inconnue."), 400);
+    if (!isOrderOp(op)) return show(req, reply, error("Opération inconnue."), 400);
+    const list = applyOrderOp(inOrder, outside, typeof id === "string" ? id : "", op);
+    if (!Array.isArray(list)) return show(req, reply, error(list.error), 400);
     // Ordre vidé à la main : enregistré vide (aucun fournisseur), pas « tous » comme un champ de saisie vide.
     if (list.length) ctx.orders.save(ownerOf(r), list);
     else ctx.orders.saveEmpty(ownerOf(r));

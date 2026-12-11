@@ -1,8 +1,9 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { SEVERITIES } from "../review/schema.js";
 import { ReviewStore, type ReviewRow, type FindingRecord, type SeverityCounts, type UsageRow } from "../review/store.js";
 import { badge, csrfField, esc } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
+import { providerNamer } from "./providers.js";
 
 const PAGE = 50;
 const STATUS_LABEL: Record<string, string> = { done: '<span class="ok">publiée</span>', failed: '<span class="error">échec</span>', running: '<span class="muted">en cours</span>' };
@@ -48,7 +49,10 @@ const liveZone = (id: string, stamp: string, inner: string, active = true) =>
 
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
-function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
+/** Nom affiché du fournisseur d'une revue (WEB-13), d'après le compte propriétaire du dépôt. */
+type RowName = (r: ReviewRow) => string;
+
+function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf: RowName): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   return (
     `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Remarques</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
@@ -58,7 +62,7 @@ function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
           `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td>` +
-          `<td>${severitySummary(r)}</td><td>${esc(r.provider ?? "")}</td><td class="num">${cost(r)}</td></tr>`,
+          `<td>${severitySummary(r)}</td><td>${esc(providerOf(r))}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
     `</tbody></table></div>`
@@ -66,7 +70,7 @@ function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
 }
 
 /** Liste compacte des revues (tableau de bord). */
-function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
+function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf: RowName): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   const st: Record<string, string> = { done: '<span class="badge ok">Publiée</span>', failed: '<span class="badge bad">Échec</span>', running: '<span class="badge warn">En cours</span>' };
   return (
@@ -75,7 +79,7 @@ function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
       .map(
         (r) =>
           `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
-          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(r.provider)}` : ""} · ${cost(r)}</div>${severitySummary(r)}</div>` +
+          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(providerOf(r))}` : ""} · ${cost(r)}</div>${severitySummary(r)}</div>` +
           `${st[r.status] ?? `<span class="badge">${esc(r.status)}</span>`}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
       )
       .join("") +
@@ -83,7 +87,7 @@ function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
   );
 }
 
-function usageTable(title: string, rows: UsageRow[]): string {
+function usageTable(title: string, rows: UsageRow[], label: (key: string) => string = (k) => k): string {
   if (!rows.length) return `<section class="card"><h2 class="cap">${esc(title)}</h2><p class="muted">Aucune donnée sur la période.</p></section>`;
   const tot = rows.reduce(
     (a, r) => ({ calls: a.calls + r.calls, failed: a.failed + r.failed, inp: a.inp + r.inputTokens, out: a.out + r.outputTokens, cost: a.cost + r.cost, unk: a.unk + r.unknownCost }),
@@ -96,7 +100,7 @@ function usageTable(title: string, rows: UsageRow[]): string {
   return (
     `<section class="card table-card"><h2 class="cap">${esc(title)}</h2><table><thead><tr><th></th><th class="num" title="Revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle">Tentatives</th><th class="num">Échecs</th><th class="num">Jetons entrée</th>` +
     `<th class="num">Jetons sortie</th><th class="num">Coût connu</th><th class="num">Sans coût</th></tr></thead><tbody>` +
-    rows.map((r) => line(esc(r.key), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost })).join("") +
+    rows.map((r) => line(esc(label(r.key)), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost })).join("") +
     (rows.length > 1 ? line("Total", tot, true) : "") +
     `</tbody></table></section>`
   );
@@ -121,9 +125,30 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
   const { deps, render } = ctx;
   const store = new ReviewStore(deps.db);
   const now = deps.now ?? Date.now;
+  const names = () => providerNamer(ctx);
+  /**
+   * Fournisseur d'une revue : nom donné par le compte dont les identifiants ont servi (`key_owner_id`, partage compris) ;
+   * identifiants de l'instance par un partage : noms de l'instance ; sans provenance (revue ancienne) : propriétaire du dépôt.
+   */
+  const rowNamer = (): RowName => {
+    const name = names();
+    const ownerOfKey = (r: ReviewRow) => (r.keyOwnerId !== null ? r.keyOwnerId : r.shareId !== null ? null : (ctx.ownership.ownerOfRepo(r.repo) ?? null));
+    return (r) => (r.provider ? name(ownerOfKey(r), r.provider) : "");
+  };
+  /**
+   * Clé « fournisseur » d'un tableau d'usage : nom donné par le compte consulté (l'instance pour un administrateur,
+   * dont les totaux regroupent tous les comptes par identifiant).
+   */
+  const keyNamer = (req: FastifyRequest) => {
+    const name = names();
+    const owner = ctx.scopeOf(req)?.ownerId ?? null;
+    return (k: string) => (k === "(aucun)" ? k : name(owner, k));
+  };
 
   app.get("/app", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const s = (req as AuthedRequest).session;
+    const providerOf = rowNamer();
+    const providerKey = keyNamer(req);
     const week = store.usage("provider", sqlDate(now() - 7 * 86_400_000), ctx.scopeOf(req));
     const month = store.usage("provider", sqlDate(now() - 30 * 86_400_000), ctx.scopeOf(req));
     const sum = (rows: UsageRow[], k: "calls" | "failed" | "cost") => rows.reduce((a, r) => a + r[k], 0);
@@ -134,7 +159,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       ? `<ul class="reviews">${week
           .map(
             (r) =>
-              `<li><span class="what">${esc(r.key)}</span><span class="meta">${n(r.calls)} tentative(s)</span>` +
+              `<li><span class="what">${esc(providerKey(r.key))}</span><span class="meta">${n(r.calls)} tentative(s)</span>` +
               (r.failed ? `<span class="badge bad">${n(r.failed)} échec(s)</span>` : `<span class="badge ok">sans échec</span>`) +
               `</li>`,
           )
@@ -146,7 +171,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       `<div class="card"><p class="summary">Ces 7 derniers jours : <strong>${n(calls)}</strong> tentative(s) de revue ou de réponse, ` +
       `<span class="hl${failed ? " bad" : ""}">${n(failed)} échec(s)</span>. Sur 30 jours, le coût connu est de <span class="hl info">${usd(sum(month, "cost"))}</span>.</p>` +
       `<p class="hint">Connecté en tant que <strong>${esc(s.login)}</strong> · <a href="/app/usage">détail des coûts</a></p></div>` +
-      `<div class="cols"><section class="card wide"><div class="card-head"><h2 class="cap">Dernières revues</h2><a href="/app/reviews">Tout l'historique</a></div>${reviewList(recent)}</section>` +
+      `<div class="cols"><section class="card wide"><div class="card-head"><h2 class="cap">Dernières revues</h2><a href="/app/reviews">Tout l'historique</a></div>${reviewList(recent, providerOf)}</section>` +
       `<div class="narrow"><section class="card"><h2 class="cap">Par fournisseur, 7 jours</h2>${byProvider}</section></div></div>`,
     );
     return render(reply, "Tableau de bord", body, req, { scripts: [LIVE_SCRIPT] });
@@ -154,6 +179,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
 
   app.get("/app/reviews", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const q = req.query as { repo?: string; status?: string; page?: string };
+    const providerOf = rowNamer();
     const repo = typeof q.repo === "string" && q.repo.length <= 140 ? q.repo : "";
     const status = q.status === "done" || q.status === "failed" || q.status === "running" ? q.status : "";
     const page = Math.max(1, Math.min(10_000, Number.parseInt(q.page ?? "1", 10) || 1));
@@ -170,7 +196,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
         "live-reviews",
         store.liveStamp(ctx.scopeOf(req)),
         `<p class="muted">${n(total)} résultat(s), page ${page} / ${pages} · <span class="hint">mise à jour automatique</span></p>` +
-          reviewTable(rows) +
+          reviewTable(rows, providerOf) +
           `<p>${page > 1 ? `<a href="/app/reviews${qs(page - 1)}">← Plus récentes</a> ` : ""}${page < pages ? `<a href="/app/reviews${qs(page + 1)}">Plus anciennes →</a>` : ""}</p>`,
       );
     return render(reply, "Historique des revues", body, req, { scripts: [LIVE_SCRIPT] });
@@ -202,7 +228,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       `<tr><th>Statut</th><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td></tr>` +
       `<tr><th>Commit</th><td><code>${esc(r.headSha.slice(0, 12))}</code></td></tr>` +
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
-      `<tr><th>Fournisseur</th><td>${esc(r.provider ?? "—")} · ${esc(r.model ?? "")}</td></tr>` +
+      `<tr><th>Fournisseur</th><td>${r.provider ? esc(rowNamer()(r)) : "—"} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
       `<tr><th>Coût</th><td>${cost(r)}</td></tr></table></div>` +
       (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
@@ -246,7 +272,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const body =
       `<p>Période : ${links}</p>` +
       `<p class="muted">Tentatives : revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle. Coût connu : calculé d'après les tarifs renseignés (clé API) ou estimé par le SDK Claude (abonnement, estimation et non facture). « Sans coût » : appels au modèle sans montant connu.</p>` +
-      usageTable("Par fournisseur", store.usage("provider", since, ctx.scopeOf(req))) +
+      usageTable("Par fournisseur", store.usage("provider", since, ctx.scopeOf(req)), keyNamer(req)) +
       usageTable("Par dépôt", store.usage("repo", since, ctx.scopeOf(req))) +
       usageTable("Par mois", store.usage("month", since, ctx.scopeOf(req)));
     return render(reply, "Coûts et usage", body, req);

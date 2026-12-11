@@ -4,6 +4,7 @@ import { AuthorStore } from "../accounts/authors.js";
 import { globalSettings, REST_OF_DEFAULT, RepoSettingsStore, type PublishMode, type RepoOverrides, type ReviewStrategy } from "../review/settings.js";
 import { badge, csrfField, esc, toggleForm } from "./html.js";
 import type { AuthedRequest, WebContext } from "./index.js";
+import { applyOrderOp, isOrderOp, opText, orderEditor, type OrderOp } from "./order-editor.js";
 import { knownProviderIds, providerName } from "./providers.js";
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -20,6 +21,8 @@ const STRATEGY_LABELS: Record<ReviewStrategy, string> = {
   agent: "Agent : explore le dépôt en lecture seule (Claude, plus long et plus coûteux)",
 };
 
+/** Éléments affichés au plus dans l'éditeur d'ordre d'un dépôt. */
+const MAX_ORDER = 50;
 const list = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 /** Branches : séparées par des espaces seulement (Git autorise la virgule dans un nom de branche). */
 const spaced = (s: string) => s.split(/\s+/).filter(Boolean);
@@ -233,7 +236,7 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       `<tr><th>Consignes</th><td>${gs.instructions ? `<pre>${esc(gs.instructions)}</pre>` : '<span class="muted">aucune</span>'}</td></tr>` +
       `<tr><th>Publication</th><td>${esc(PUBLISH_LABELS[gs.publishMode])}</td></tr>` +
       `<tr><th>Mode de revue</th><td>${esc(STRATEGY_LABELS[gs.reviewStrategy])}</td></tr>` +
-      `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.join(" → "))}</td></tr></table></details>`;
+      `<tr><th>Ordre des fournisseurs</th><td>${esc(gs.providerOrder.map((id) => providerName(ctx, me.id, id)).join(" → ")) || '<span class="muted">aucun</span>'}</td></tr></table></details>`;
     return render(reply, "Dépôts", body, req, { status });
   }
 
@@ -242,9 +245,14 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     return OWNER.test(owner) && NAME.test(name) ? `${owner}/${name}` : undefined;
   };
 
+  /** Nom affiché d'un élément d'ordre de dépôt : `*` est la suite de l'ordre du compte. */
+  const orderItemName = (owner: number | null, id: string) => (id === REST_OF_DEFAULT ? "Suite de l'ordre du compte" : providerName(ctx, owner, id));
+
   /**
    * PRV-10 : fournisseur du dépôt. Liste des fournisseurs configurés du compte propriétaire ; le choix d'un fournisseur
-   * s'enregistre `[id, "*"]` (repli sur l'ordre du compte) ou `[id]`. Un autre ordre se saisit dans « Ordre personnalisé ».
+   * s'enregistre `[id, "*"]` (repli sur l'ordre du compte) ou `[id]`. WEB-13 : un autre ordre se compose dans « Ordre
+   * personnalisé » avec le même éditeur que l'ordre de repli du compte (puces à ajouter, monter, descendre, retirer) ;
+   * ses boutons envoient le formulaire du dépôt (`order_op`), dont le champ « Saisie manuelle » porte l'ordre courant.
    */
   const providerFields = (repo: string, o: RepoOverrides | undefined, form?: Record<string, unknown>) => {
     const owner = ownerOf(repo);
@@ -255,24 +263,43 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const saved = o?.providerOrder ?? null;
     const simple = saved && (saved.length === 1 || (saved.length === 2 && saved[1] === REST_OF_DEFAULT)) && saved[0] !== REST_OF_DEFAULT;
     const str = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
+    const custom = form ? (str("provider_order") ?? "") : saved && !simple ? saved.join(" ") : "";
+    // Liste de l'éditeur sans doublon et bornée : un formulaire refusé peut renvoyer une liste arbitrairement longue.
+    const customList = [...new Set(list(custom.toLowerCase()))].slice(0, MAX_ORDER);
     const main = form ? (str("provider_main") ?? "") : simple ? saved[0]! : "";
     const fallback = form ? form.provider_fallback === "on" : simple ? saved.length === 2 : true;
-    const custom = form ? (str("provider_order") ?? "") : saved && !simple ? saved.join(" ") : "";
-    const label = (id: string) => `${providerName(ctx, owner, id)} (${id})`;
+    const named = new Map<string, string>();
+    const name = (id: string) => named.get(id) ?? named.set(id, orderItemName(owner, id)).get(id)!;
     // Choix enregistré devenu indisponible (clé retirée, limite atteinte) : gardé dans la liste pour ne pas être perdu à l'enregistrement.
     const choices = main && !configured.has(main) ? [main, ...configured] : [...configured];
     const options = choices
-      .map((id) => `<option value="${esc(id)}"${id === main ? " selected" : ""}>${esc(label(id))}${configured.has(id) ? "" : " (indisponible)"}</option>`)
+      .map((id) => `<option value="${esc(id)}"${id === main ? " selected" : ""}>${esc(name(id))}${configured.has(id) ? "" : " (indisponible)"}</option>`)
       .join("");
+    const outside = [...configured, REST_OF_DEFAULT].filter((id) => !customList.includes(id));
+    const button = (id: string, op: OrderOp, label: string, disabled: boolean, cls: string) =>
+      `<button type="submit" name="order_op" value="${op}:${esc(id)}" class="${cls}"${disabled ? " disabled" : ""} title="${esc(label)}" aria-label="${esc(label)}">${opText(op, label)}</button>`;
+    const active = customList.length > 0;
     return (
-      `<label for="provider_main">Fournisseur d'IA</label><select id="provider_main" name="provider_main">` +
-      `<option value="">Par défaut du compte${accountOrder[0] ? ` : ${esc(label(accountOrder[0]))}` : " (aucun configuré)"}</option>${options}</select>` +
-      `<label class="check"><input type="checkbox" name="provider_fallback"${fallback ? " checked" : ""}> En cas d'échec, essayer ensuite les autres fournisseurs du compte (ordre de repli)</label>` +
-      `<details${custom ? " open" : ""}><summary>Ordre personnalisé</summary>` +
+      `<label for="provider_main">Fournisseur d'IA</label><select id="provider_main" name="provider_main"${active ? " disabled" : ""}>` +
+      `<option value="">Par défaut du compte${accountOrder[0] ? ` : ${esc(name(accountOrder[0]))}` : " (aucun configuré)"}</option>${options}</select>` +
+      `<label class="check"><input type="checkbox" name="provider_fallback"${fallback ? " checked" : ""}${active ? " disabled" : ""}> En cas d'échec, essayer ensuite les autres fournisseurs du compte (ordre de repli)</label>` +
+      (active ? `<p class="hint">L'ordre personnalisé ci-dessous s'applique ; retirez-en tous les fournisseurs pour revenir à ce choix.</p>` : "") +
+      `<details${active || form?.order_op !== undefined ? " open" : ""}><summary>Ordre personnalisé</summary>` +
+      `<p class="hint">Fournisseurs essayés dans cet ordre pour ce dépôt. « Suite de l'ordre du compte » ajoute, à sa place, les autres fournisseurs de l'ordre de repli. ` +
+      `Un fournisseur non configuré est sauté. Chaque changement est enregistré avec le reste du formulaire.</p>` +
+      orderEditor({
+        inOrder: customList,
+        outside,
+        name,
+        unusable: (id) => id !== REST_OF_DEFAULT && !configured.has(id),
+        button,
+        empty: "Aucun ordre personnalisé : le choix ci-dessus s'applique.",
+        outsideHint: "Disponibles : cliquez pour ajouter en fin d'ordre.",
+      }) +
+      `<details><summary>Saisie manuelle</summary>` +
       `<label for="provider_order">Identifiants séparés par des espaces ou des virgules ; <code>*</code> = la suite de l'ordre du compte. Prime sur la liste ci-dessus.</label>` +
       `<input id="provider_order" name="provider_order" size="60" value="${esc(custom)}" placeholder="${esc(accountOrder.join(" "))}">` +
-      `<p class="hint">Identifiants : ${known.map((id) => `<code>${esc(id)}</code>${configured.has(id) ? ` (${esc(providerName(ctx, owner, id))})` : " (non configuré)"}`).join(", ")}. ` +
-      `Un fournisseur non configuré est sauté.</p></details>`
+      `<p class="hint">${known.map((id) => `${esc(name(id))} : <code>${esc(id)}</code>${configured.has(id) ? "" : " (non configuré)"}`).join(", ")}.</p></details></details>`
     );
   };
 
@@ -296,6 +323,8 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       `<p><a href="/app/repos">← Dépôts</a> · <a href="https://github.com/${esc(repo)}">Voir sur GitHub</a></p>` +
       `<p class="lead">Champ vide = valeur globale (indiquée en gris).</p>` +
       `<form method="post" action="/app/repos/${esc(repo)}" class="card">${csrfField(csrf)}` +
+      // Bouton par défaut (touche Entrée) : « Enregistrer », pas un bouton de l'ordre personnalisé placé avant lui.
+      `<button type="submit" class="sr" tabindex="-1" aria-hidden="true">Enregistrer</button>` +
       `<label class="check"><input type="checkbox" name="enabled"${(form ? form.enabled === "on" : o ? o.enabled : allFor(repo)) ? " checked" : ""}> Relire les PR de ce dépôt</label>` +
       `<label for="allowed_authors">Auteurs autorisés (logins GitHub, séparés par des virgules ou des espaces)</label>` +
       `<input id="allowed_authors" name="allowed_authors" size="60" value="${v(o?.allowedAuthors?.join(", "), "allowed_authors")}" placeholder="${esc(gs.allowedAuthors.join(", "))}">` +
@@ -334,7 +363,24 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
   app.post("/app/repos/:owner/:name", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const repo = repoOf(req);
     if (!repo || !ctx.canSeeRepo(req, repo)) return reply.code(404).send();
-    const body = req.body as Record<string, unknown>;
+    const body = { ...(req.body as Record<string, unknown>) };
+    // WEB-13 : bouton de l'ordre personnalisé (`<op>:<id>`), appliqué à l'ordre saisi avant validation et enregistrement.
+    const opRaw = typeof body.order_op === "string" ? body.order_op : undefined;
+    if (opRaw !== undefined) {
+      const sep = opRaw.indexOf(":");
+      const op = opRaw.slice(0, sep);
+      const id = opRaw.slice(sep + 1).toLowerCase();
+      // Ordre courant : celui saisi, sinon le choix simple affiché (fournisseur, puis la suite de l'ordre du compte si le repli
+      // est coché), pour qu'une première puce s'ajoute à ce choix au lieu de le remplacer.
+      const typed = list(String(body.provider_order ?? "").toLowerCase());
+      const main = typeof body.provider_main === "string" ? body.provider_main.trim().toLowerCase() : "";
+      const current = typed.length ? typed : main ? (body.provider_fallback === "on" ? [main, REST_OF_DEFAULT] : [main]) : [];
+      const owner = ownerOf(repo);
+      const outside = [...knownProviderIds(ctx, owner), REST_OF_DEFAULT].filter((x) => !current.includes(x));
+      const next = sep > 0 && isOrderOp(op) ? applyOrderOp(current, outside, id, op) : { error: "Opération inconnue." };
+      if (!Array.isArray(next)) return editPage(req, reply, repo, store.get(repo), `<p class="error">${esc(next.error)}</p>`, 400, body);
+      body.provider_order = next.join(" ");
+    }
     const { overrides, errors } = parseRepoForm(body, knownProviderIds(ctx, ownerOf(repo)));
     if (!overrides) return editPage(req, reply, repo, store.get(repo), `<p class="error">${errors.map(esc).join("<br>")}</p>`, 400, body);
     store.save(repo, overrides);
@@ -343,7 +389,10 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const warn = usable.length
       ? ""
       : `<p class="error">Aucun fournisseur de cet ordre n'est configuré : les revues de ce dépôt échoueront.</p>`;
-    return editPage(req, reply, repo, store.get(repo), `<p class="ok">Réglages enregistrés.</p>${warn}`);
+    // Après un bouton de l'ordre, réaffichage du formulaire soumis : l'ordre reste dans l'éditeur, même réduit à un fournisseur.
+    // Ordre vidé : réaffichage des réglages enregistrés (le choix simple, désactivé jusque-là, n'a pas été soumis).
+    const keep = opRaw !== undefined && overrides.providerOrder !== null && list(String(body.provider_order ?? "")).length > 0;
+    return editPage(req, reply, repo, store.get(repo), `<p class="ok">Réglages enregistrés.</p>${warn}`, 200, keep ? body : undefined);
   });
 
   app.post("/app/repos/:owner/:name/toggle", { preHandler: ctx.requireAuth }, async (req, reply) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { instanceSecretName, userSecretName } from "../src/accounts/credentials.js";
 import { globalSettings } from "../src/review/settings.js";
 import { loadEnv } from "../src/config/env.js";
 import { openDb } from "../src/db/index.js";
@@ -131,13 +132,14 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
   it("la page Coûts respecte la période", async () => {
     const { b } = await ready();
     const m = await b.get("/app/usage");
-    expect(m.body).toContain("claude-subscription");
+    expect(m.body).toContain("Claude (abonnement)");
+    expect(m.body).not.toContain("claude-subscription");
     expect(m.body).not.toContain("o/c");
     const all = await b.get("/app/usage?period=all");
     expect(all.body).toContain("o/c");
     expect(all.body).toContain("9.55 $");
     const week = await b.get("/app/usage?period=7");
-    expect(week.body).not.toContain("claude-subscription");
+    expect(week.body).not.toContain("Claude (abonnement)");
     for (const p of ["toString", "__proto__", "inconnu"]) {
       const r = await b.get(`/app/usage?period=${p}`);
       expect(r.statusCode).toBe(200); // repli sur 30 jours
@@ -162,6 +164,23 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect((await b.post("/app/reviews/999/rerun", { _csrf: csrfOf(page.body) })).statusCode).toBe(404);
     rerunReview.mockReturnValueOnce("disabled");
     expect((await b.post("/app/reviews/4/rerun", { _csrf: csrfOf(page.body) })).body).toContain("désactivée");
+  });
+
+  it("affiche le nom lisible du fournisseur, pas son identifiant (WEB-13)", async () => {
+    const { b, secrets, db } = await ready();
+    secrets.set(instanceSecretName("claude-api", "name"), "Claude équipe");
+    const hist = (await b.get("/app/reviews")).body;
+    expect(hist).toContain("<td>Claude équipe</td>");
+    expect(hist).toContain("<td>Claude (abonnement)</td>");
+    expect(hist).not.toContain("<td>claude-api</td>");
+    expect((await b.get("/app")).body).toContain(" · Claude équipe · ");
+    expect((await b.get("/app/reviews/1")).body).toContain("<td>Claude équipe · m</td>");
+    expect((await b.get("/app/usage?period=all")).body).toContain("<td>Claude équipe</td>");
+    // Identifiants d'un autre compte (partage) : nommé d'après ce compte.
+    const bob = Number(db.prepare("INSERT INTO users (login, github_id, role, status) VALUES ('bob', 4242, 'member', 'active')").run().lastInsertRowid);
+    db.prepare("UPDATE reviews SET key_owner_id = ? WHERE id = 1").run(bob);
+    secrets.set(userSecretName(bob, "claude-api", "name"), "Claude de Bob");
+    expect((await b.get("/app/reviews/1")).body).toContain("<td>Claude de Bob · m</td>");
   });
 
   it("sans relance câblée, pas de bouton ; coût d'abonnement marqué équivalent API", async () => {

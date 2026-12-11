@@ -215,7 +215,7 @@ export class ReviewStore {
 }
 
 const REVIEW_COLS =
-  "id, repo, pr_number AS prNumber, head_sha AS headSha, trigger, kind, status, provider, model, input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd, summary, error, started_at AS startedAt, finished_at AS finishedAt";
+  "id, repo, pr_number AS prNumber, head_sha AS headSha, trigger, kind, status, provider, model, input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd, summary, error, started_at AS startedAt, finished_at AS finishedAt, key_owner_id AS keyOwnerId, share_id AS shareId";
 
 /** Remarques par gravité d'une revue (sous-requêtes servies par l'index `idx_findings_review`). */
 const COUNT_COLS = (["critical", "major", "minor", "nit"] as const)
@@ -239,6 +239,10 @@ export interface ReviewRow {
   error: string | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Compte dont les identifiants ont servi (null = instance, ou revue antérieure à cette provenance). */
+  keyOwnerId: number | null;
+  /** Partage utilisé, s'il y en a un. */
+  shareId: number | null;
 }
 
 export interface UsageRow {
