@@ -6,6 +6,7 @@ import { loadEnv } from "../src/config/env.js";
 import { openDb, SecretStore } from "../src/db/index.js";
 import { RepoSettingsStore } from "../src/review/settings.js";
 import { fetchModels } from "../src/web/models.js";
+import { fallbackProviderName } from "../src/web/providers.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
 
 describe("ajouter un fournisseur (PRV-09)", () => {
@@ -64,7 +65,8 @@ describe("ajouter un fournisseur (PRV-09)", () => {
     await b.post("/app/providers/order/move", { _csrf: csrf, id: "claude-api", op: "remove" });
     expect(orders.saved(null)).toEqual([]);
     expect(orders.defaultFor(null)).toEqual([]);
-    expect((await b.get("/app/providers")).body).toContain("Ajouter à l&#39;ordre");
+    const emptied = (await b.get("/app/providers")).body;
+    expect(emptied).toContain('<input type="hidden" name="op" value="add"><button type="submit" class="chip" title="+ Claude"');
     await b.post("/app/providers/order/move", { _csrf: csrf, id: "claude-api", op: "add" });
     expect(orders.saved(null)).toEqual(["claude-api"]);
   });
@@ -109,8 +111,8 @@ describe("plusieurs fournisseurs du même type (PRV-10)", () => {
     expect(creds.providers(null, orders.defaultFor(null)).map((p) => p.id)).toEqual(["ollama-2", "ollama"]);
     // Dépôt : un fournisseur choisi, avec repli sur l'ordre du compte ou seul.
     const page = await b.get("/app/repos/Timothe/alpha");
-    expect(page.body).toContain('<option value="ollama-2">GPU bureau (ollama-2)</option>');
-    expect(page.body).toContain("Par défaut du compte : GPU bureau (ollama-2)");
+    expect(page.body).toContain('<option value="ollama-2">GPU bureau</option>');
+    expect(page.body).toContain("Par défaut du compte : GPU bureau</option>");
     await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama", provider_fallback: "on" });
     const store = new RepoSettingsStore(db, env);
     expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "*"]);
@@ -121,12 +123,63 @@ describe("plusieurs fournisseurs du même type (PRV-10)", () => {
     expect((await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-7" })).statusCode).toBe(400);
     // Fournisseur du dépôt devenu inutilisable (modèle retiré) : toujours proposé et sélectionné, pour ne pas être perdu.
     secrets.delete(instanceSecretName("ollama-2", "model"));
-    expect((await b.get("/app/repos/Timothe/alpha")).body).toContain('<option value="ollama-2" selected>GPU bureau (ollama-2) (indisponible)</option>');
+    expect((await b.get("/app/repos/Timothe/alpha")).body).toContain('<option value="ollama-2" selected>GPU bureau (indisponible)</option>');
     // Suppression : seul ce fournisseur disparaît.
     await b.post("/app/providers/ollama-2/remove", { _csrf: csrf });
     expect(secrets.get(instanceSecretName("ollama-2", "url"))).toBeUndefined();
     expect(secrets.get(instanceSecretName("ollama", "url"))).toBe("https://gpu.exemple.fr/v1");
     expect(orders.saved(null)).toEqual(["ollama"]);
+  });
+
+  it("ordre personnalisé d'un dépôt : puces à ajouter, monter, retirer, noms lisibles (WEB-13)", async () => {
+    const { app, clock, db, env } = makeApp({}, undefined, { listRepos: async () => [{ fullName: "Timothe/alpha", private: false }] });
+    const b = new Browser(app);
+    await enroll(b, clock);
+    const csrf = csrfOf((await b.get("/app/providers")).body);
+    await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU maison", url: "https://gpu.exemple.fr/v1", model: "qwen3-coder" });
+    await b.post("/app/providers/add", { _csrf: csrf, type: "ollama", name: "GPU bureau", url: "https://gpu2.exemple.fr/v1", model: "devstral" });
+    const store = new RepoSettingsStore(db, env);
+    const page = (await b.get("/app/repos/Timothe/alpha")).body;
+    // Enter : le premier bouton du formulaire est « Enregistrer », pas une puce.
+    expect(page).toMatch(/<form method="post" action="\/app\/repos\/Timothe\/alpha" class="card"><input[^>]+><button type="submit" class="sr"/);
+    expect(page).toContain('name="order_op" value="add:ollama-2" class="chip"');
+    expect(page).toContain(">+ GPU bureau</button>");
+    expect(page).toContain(">+ Suite de l&#39;ordre du compte</button>");
+    const post = (order: string, op: string) => b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_order: order, order_op: op });
+    let r = await post("", "add:ollama-2");
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama-2"]);
+    // L'ordre reste dans l'éditeur (pas replié dans la liste simple), le choix simple est désactivé.
+    expect(r.body).toContain('<details open><summary>Ordre personnalisé</summary>');
+    expect(r.body).toContain('<select id="provider_main" name="provider_main" disabled>');
+    expect(r.body).toContain("<li><span class=\"grow\"><strong>GPU bureau</strong></span>");
+    expect(r.body).not.toContain('value="add:ollama-2"');
+    await post("ollama-2", "add:*");
+    r = await post("ollama-2 *", "add:ollama");
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama-2", "*", "ollama"]);
+    expect(r.body).toContain("<strong>Suite de l&#39;ordre du compte</strong>");
+    await post("ollama-2 * ollama", "up:ollama");
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama-2", "ollama", "*"]);
+    await post("ollama-2 ollama *", "down:ollama-2");
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "ollama-2", "*"]);
+    // Opérations refusées : rien n'est enregistré.
+    expect((await post("ollama ollama-2 *", "add:ollama")).statusCode).toBe(400);
+    expect((await post("ollama ollama-2 *", "remove:gemini")).statusCode).toBe(400);
+    expect((await post("ollama ollama-2 *", "vider:ollama")).statusCode).toBe(400);
+    expect((await post("ollama ollama-2 *", "add:inconnu")).statusCode).toBe(400);
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "ollama-2", "*"]);
+    // Tout retirer : retour au fournisseur par défaut du compte.
+    await post("ollama ollama-2 *", "remove:ollama");
+    await post("ollama-2 *", "remove:*");
+    r = await post("ollama-2", "remove:ollama-2");
+    expect(store.get("timothe/alpha")?.providerOrder).toBeNull();
+    expect(r.body).toContain('<select id="provider_main" name="provider_main">');
+  });
+
+  it("nom de repli d'un fournisseur sans nom enregistré", () => {
+    expect(fallbackProviderName("ollama")).toBe("Ollama");
+    expect(fallbackProviderName("ollama-3")).toBe("Ollama 3");
+    expect(fallbackProviderName("claude-subscription-2")).toBe("Claude (abonnement) 2");
+    expect(fallbackProviderName("inconnu-2")).toBe("inconnu-2");
   });
 
   it("partage : l'ordre d'un compte désigne les fournisseurs du même type chez celui qui partage", () => {

@@ -170,7 +170,7 @@ describe("pages Dépôts", () => {
     const b = new Browser(app);
     await enroll(b, clock);
     const page = await b.get("/app/repos/o/r");
-    expect(page.body).toContain("<code>claude-api</code> (Claude (clé API)), ");
+    expect(page.body).toContain("Claude (clé API) : <code>claude-api</code>, ");
     expect(page.body).toContain("<code>gemini</code> (non configuré)");
     const csrf = csrfOf(page.body);
     const none = await b.post("/app/repos/o/r", { _csrf: csrf, enabled: "on", provider_order: "gemini mistral" });
