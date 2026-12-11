@@ -21,6 +21,8 @@ const STRATEGY_LABELS: Record<ReviewStrategy, string> = {
   agent: "Agent : explore le dépôt en lecture seule (Claude, plus long et plus coûteux)",
 };
 
+/** Éléments affichés au plus dans l'éditeur d'ordre d'un dépôt. */
+const MAX_ORDER = 50;
 const list = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 /** Branches : séparées par des espaces seulement (Git autorise la virgule dans un nom de branche). */
 const spaced = (s: string) => s.split(/\s+/).filter(Boolean);
@@ -262,10 +264,12 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
     const simple = saved && (saved.length === 1 || (saved.length === 2 && saved[1] === REST_OF_DEFAULT)) && saved[0] !== REST_OF_DEFAULT;
     const str = (k: string) => (form && typeof form[k] === "string" ? (form[k] as string) : undefined);
     const custom = form ? (str("provider_order") ?? "") : saved && !simple ? saved.join(" ") : "";
-    const customList = list(custom.toLowerCase());
+    // Liste de l'éditeur sans doublon et bornée : un formulaire refusé peut renvoyer une liste arbitrairement longue.
+    const customList = [...new Set(list(custom.toLowerCase()))].slice(0, MAX_ORDER);
     const main = form ? (str("provider_main") ?? "") : simple ? saved[0]! : "";
     const fallback = form ? form.provider_fallback === "on" : simple ? saved.length === 2 : true;
-    const name = (id: string) => orderItemName(owner, id);
+    const named = new Map<string, string>();
+    const name = (id: string) => named.get(id) ?? named.set(id, orderItemName(owner, id)).get(id)!;
     // Choix enregistré devenu indisponible (clé retirée, limite atteinte) : gardé dans la liste pour ne pas être perdu à l'enregistrement.
     const choices = main && !configured.has(main) ? [main, ...configured] : [...configured];
     const options = choices
@@ -366,7 +370,11 @@ export function registerRepoPages(app: FastifyInstance, ctx: WebContext): RepoSe
       const sep = opRaw.indexOf(":");
       const op = opRaw.slice(0, sep);
       const id = opRaw.slice(sep + 1).toLowerCase();
-      const current = list(String(body.provider_order ?? "").toLowerCase());
+      // Ordre courant : celui saisi, sinon le choix simple affiché (fournisseur, puis la suite de l'ordre du compte si le repli
+      // est coché), pour qu'une première puce s'ajoute à ce choix au lieu de le remplacer.
+      const typed = list(String(body.provider_order ?? "").toLowerCase());
+      const main = typeof body.provider_main === "string" ? body.provider_main.trim().toLowerCase() : "";
+      const current = typed.length ? typed : main ? (body.provider_fallback === "on" ? [main, REST_OF_DEFAULT] : [main]) : [];
       const owner = ownerOf(repo);
       const outside = [...knownProviderIds(ctx, owner), REST_OF_DEFAULT].filter((x) => !current.includes(x));
       const next = sep > 0 && isOrderOp(op) ? applyOrderOp(current, outside, id, op) : { error: "Opération inconnue." };

@@ -115,10 +115,14 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
   const store = new ReviewStore(deps.db);
   const now = deps.now ?? Date.now;
   const names = () => providerNamer(ctx);
-  /** Fournisseur d'une revue : nom donné par le compte propriétaire du dépôt (identifiant gardé en base). */
+  /**
+   * Fournisseur d'une revue : nom donné par le compte dont les identifiants ont servi (`key_owner_id`, partage compris) ;
+   * identifiants de l'instance par un partage : noms de l'instance ; sans provenance (revue ancienne) : propriétaire du dépôt.
+   */
   const rowNamer = (): RowName => {
     const name = names();
-    return (r) => (r.provider ? name(ctx.ownership.ownerOfRepo(r.repo) ?? null, r.provider) : "");
+    const ownerOfKey = (r: ReviewRow) => (r.keyOwnerId !== null ? r.keyOwnerId : r.shareId !== null ? null : (ctx.ownership.ownerOfRepo(r.repo) ?? null));
+    return (r) => (r.provider ? name(ownerOfKey(r), r.provider) : "");
   };
   /**
    * Clé « fournisseur » d'un tableau d'usage : nom donné par le compte consulté (l'instance pour un administrateur,
