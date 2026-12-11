@@ -188,7 +188,10 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect(hist.body).toContain('<script src="/static/live.js" defer></script>');
     expect(hist.body.indexOf('id="live-reviews"')).toBeGreaterThan(hist.body.indexOf("</form>")); // filtres hors de la zone remplacée
     expect((await b.get("/app")).body).toContain(`id="live-dashboard" data-live data-live-stamp="${first}"`);
-    expect((await b.get("/app/reviews/1")).body).not.toContain("data-live"); // revue terminée : rien à suivre
+    const done = (await b.get("/app/reviews/1")).body;
+    expect(done).not.toContain("data-live"); // revue terminée : rien à suivre
+    expect(done).toContain('<div id="live-review">'); // mais la zone existe, pour remplacer une page ouverte pendant la revue
+    expect(done).not.toContain("/static/live.js");
     // Nouvelle revue : l'empreinte change, la revue en cours suit sa fin.
     db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES ('o/a', 7, 'x', 't', 'running', 'review')").run();
     const second = await stamp();
@@ -198,6 +201,11 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     db.prepare("UPDATE reviews SET status='done', finished_at='2026-12-02 10:00:05' WHERE id=6").run();
     const third = await stamp();
     expect(third).not.toBe(second);
+    // La page rechargée par le script contient la zone, sans suivi : remplacement de « en cours » par le résultat.
+    const finished = (await b.get("/app/reviews/6")).body;
+    expect(finished).toContain('<div id="live-review">');
+    expect(finished).not.toContain("data-live");
+    expect(finished).toContain("publiée");
     // Échec d'une revue déjà terminée à la même seconde : le décompte des revues en cours la distingue aussi.
     db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES ('o/a', 8, 'y', 't', 'running', 'review')").run();
     const fourth = await stamp();
