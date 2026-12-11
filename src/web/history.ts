@@ -280,6 +280,7 @@ const LIVE_JS = `"use strict";
           if (fresh) el.replaceWith(document.importNode(fresh, true));
         });
         stamp = next;
+        failures = 0; // remis à zéro seulement après un rechargement réussi
         // Plus aucune zone à suivre (revue terminée) : inutile de continuer à interroger.
         if (!document.querySelector("[data-live]")) stop();
       });
@@ -292,8 +293,8 @@ const LIVE_JS = `"use strict";
       .then(function (r) {
         if (!r.ok || r.redirected) { bad(r); return; }
         return r.json().then(function (d) {
-          failures = 0;
           if (d && typeof d.stamp === "string" && d.stamp !== stamp) return refresh(d.stamp);
+          failures = 0;
         });
       })
       .catch(fail)
