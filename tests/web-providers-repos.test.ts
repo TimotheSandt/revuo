@@ -167,6 +167,17 @@ describe("plusieurs fournisseurs du même type (PRV-10)", () => {
     expect((await post("ollama ollama-2 *", "vider:ollama")).statusCode).toBe(400);
     expect((await post("ollama ollama-2 *", "add:inconnu")).statusCode).toBe(400);
     expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "ollama-2", "*"]);
+    // Choix simple enregistré : une première puce s'y ajoute au lieu de le remplacer.
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama", provider_fallback: "on" });
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama", provider_fallback: "on", provider_order: "", order_op: "add:ollama-2" });
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama", "*", "ollama-2"]);
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_main: "ollama-2", provider_order: "", order_op: "add:ollama" });
+    expect(store.get("timothe/alpha")?.providerOrder).toEqual(["ollama-2", "ollama"]);
+    // Liste soumise démesurée : éditeur sans doublon (formulaire refusé, rien d'enregistré).
+    const big = await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_order: "ollama ".repeat(5000) });
+    expect(big.statusCode).toBe(400);
+    expect(big.body.match(/<strong>GPU maison<\/strong>/g)).toHaveLength(1);
+    await b.post("/app/repos/Timothe/alpha", { _csrf: csrf, enabled: "on", provider_order: "ollama ollama-2 *" });
     // Tout retirer : retour au fournisseur par défaut du compte.
     await post("ollama ollama-2 *", "remove:ollama");
     await post("ollama-2 *", "remove:*");
