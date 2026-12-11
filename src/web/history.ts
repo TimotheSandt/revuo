@@ -43,8 +43,8 @@ const LIVE_INTERVAL_S = 10;
  * Zone d'une page qui se met à jour seule (WEB-14) : le script compare l'empreinte `data-live-stamp`
  * à celle de /app/reviews/live et, si elle a changé, remplace la zone par celle de la page rechargée en arrière-plan.
  */
-const liveZone = (id: string, stamp: string, inner: string) =>
-  `<div id="${id}" data-live data-live-stamp="${esc(stamp)}" data-live-every="${LIVE_INTERVAL_S}">${inner}</div>`;
+const liveZone = (id: string, stamp: string, inner: string, active = true) =>
+  active ? `<div id="${id}" data-live data-live-stamp="${esc(stamp)}" data-live-every="${LIVE_INTERVAL_S}">${inner}</div>` : `<div id="${id}">${inner}</div>`;
 
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
@@ -212,9 +212,10 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
           findings.map(findingItem).join("") +
           `</ul>`
         : "");
-    // Revue en cours : la page se met à jour seule quand elle se termine (WEB-14).
-    if (r.status === "running") return render(reply, `Revue #${r.id}`, liveZone("live-review", store.liveStamp(ctx.scopeOf(req)), body), req, { scripts: [LIVE_SCRIPT] });
-    return render(reply, `Revue #${r.id}`, body, req);
+    // Revue en cours : la page se met à jour seule quand elle se termine (WEB-14). La zone est toujours rendue, sans
+    // `data-live` une fois la revue terminée : le script la remplace par la version finale, puis s'arrête.
+    const running = r.status === "running";
+    return render(reply, `Revue #${r.id}`, liveZone("live-review", running ? store.liveStamp(ctx.scopeOf(req)) : "", body, running), req, running ? { scripts: [LIVE_SCRIPT] } : {});
   });
 
   app.post("/app/reviews/:id/rerun", { preHandler: ctx.requireAuth }, async (req, reply) => {
@@ -267,9 +268,11 @@ const LIVE_JS = `"use strict";
   var busy = false, failures = 0, timer = null;
   function stop() { if (timer) clearInterval(timer); timer = null; }
   function fail() { if (++failures >= 5) stop(); }
+  // Session expirée ou accès refusé : on s'arrête. Autre erreur (502 pendant un redémarrage…) : compte comme un échec.
+  function bad(r) { if (r.redirected || r.status === 401 || r.status === 403) stop(); else fail(); }
   function refresh(next) {
     return fetch(location.href, { credentials: "same-origin", headers: { accept: "text/html" } }).then(function (r) {
-      if (!r.ok || r.redirected) { stop(); return; }
+      if (!r.ok || r.redirected) { bad(r); return; }
       return r.text().then(function (html) {
         var doc = new DOMParser().parseFromString(html, "text/html");
         document.querySelectorAll("[data-live]").forEach(function (el) {
@@ -277,6 +280,8 @@ const LIVE_JS = `"use strict";
           if (fresh) el.replaceWith(document.importNode(fresh, true));
         });
         stamp = next;
+        // Plus aucune zone à suivre (revue terminée) : inutile de continuer à interroger.
+        if (!document.querySelector("[data-live]")) stop();
       });
     });
   }
@@ -285,7 +290,7 @@ const LIVE_JS = `"use strict";
     busy = true;
     fetch("/app/reviews/live", { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } })
       .then(function (r) {
-        if (!r.ok || r.redirected) { stop(); return; }
+        if (!r.ok || r.redirected) { bad(r); return; }
         return r.json().then(function (d) {
           failures = 0;
           if (d && typeof d.stamp === "string" && d.stamp !== stamp) return refresh(d.stamp);
