@@ -173,6 +173,20 @@ export class ReviewStore {
     return { ...row, findings };
   }
 
+  /**
+   * Empreinte de l'état des revues visibles (WEB-14) : change dès qu'une revue arrive, se termine ou échoue.
+   * Lue toutes les quelques secondes par les pages qui se mettent à jour seules : une seule requête agrégée.
+   */
+  liveStamp(scope?: Scope): string {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n, coalesce(MAX(id), 0) AS last, coalesce(MAX(finished_at), '') AS fin, coalesce(SUM(status = 'running'), 0) AS running
+         FROM reviews${scope ? " WHERE owner_id = ?" : ""}`,
+      )
+      .get(...(scope ? [scope.ownerId] : [])) as { n: number; last: number; fin: string; running: number };
+    return `${r.n}.${r.last}.${r.running}.${r.fin.replace(/\D/g, "")}`;
+  }
+
   repos(scope?: Scope): string[] {
     const rows = scope
       ? this.db.prepare("SELECT DISTINCT repo FROM reviews WHERE owner_id = ? ORDER BY repo").all(scope.ownerId)
