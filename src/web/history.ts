@@ -35,6 +35,17 @@ function severitySummary(r: ReviewRow & { counts: SeverityCounts }): string {
   return `<span class="sev">${parts.length ? parts.join("") : badge("aucune remarque", "ok")}</span>`;
 }
 
+/** Adresse du script de mise à jour automatique des listes (WEB-14). */
+const LIVE_SCRIPT = "/static/live.js";
+/** Intervalle d'interrogation, en secondes : une requête agrégée légère par onglet visible. */
+const LIVE_INTERVAL_S = 10;
+/**
+ * Zone d'une page qui se met à jour seule (WEB-14) : le script compare l'empreinte `data-live-stamp`
+ * à celle de /app/reviews/live et, si elle a changé, remplace la zone par celle de la page rechargée en arrière-plan.
+ */
+const liveZone = (id: string, stamp: string, inner: string) =>
+  `<div id="${id}" data-live data-live-stamp="${esc(stamp)}" data-live-every="${LIVE_INTERVAL_S}">${inner}</div>`;
+
 const sqlDate = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[]): string {
@@ -129,13 +140,16 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
           )
           .join("")}</ul>`
       : `<p class="muted">Aucun appel cette semaine.</p>`;
-    const body =
+    const body = liveZone(
+      "live-dashboard",
+      store.liveStamp(ctx.scopeOf(req)),
       `<div class="card"><p class="summary">Ces 7 derniers jours : <strong>${n(calls)}</strong> tentative(s) de revue ou de réponse, ` +
       `<span class="hl${failed ? " bad" : ""}">${n(failed)} échec(s)</span>. Sur 30 jours, le coût connu est de <span class="hl info">${usd(sum(month, "cost"))}</span>.</p>` +
       `<p class="hint">Connecté en tant que <strong>${esc(s.login)}</strong> · <a href="/app/usage">détail des coûts</a></p></div>` +
       `<div class="cols"><section class="card wide"><div class="card-head"><h2 class="cap">Dernières revues</h2><a href="/app/reviews">Tout l'historique</a></div>${reviewList(recent)}</section>` +
-      `<div class="narrow"><section class="card"><h2 class="cap">Par fournisseur, 7 jours</h2>${byProvider}</section></div></div>`;
-    return render(reply, "Tableau de bord", body, req);
+      `<div class="narrow"><section class="card"><h2 class="cap">Par fournisseur, 7 jours</h2>${byProvider}</section></div></div>`,
+    );
+    return render(reply, "Tableau de bord", body, req, { scripts: [LIVE_SCRIPT] });
   });
 
   app.get("/app/reviews", { preHandler: ctx.requireAuth }, async (req, reply) => {
@@ -152,11 +166,22 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       store.repos(ctx.scopeOf(req)).map((r) => opt(r, r, repo)).join("") +
       `</select> <label for="status">Statut</label><select id="status" name="status">${opt("", "Tous", status)}${opt("done", "Publiée", status)}${opt("failed", "Échec", status)}${opt("running", "En cours", status)}</select> ` +
       `<button type="submit" class="secondary">Filtrer</button></form>` +
-      `<p class="muted">${n(total)} résultat(s), page ${page} / ${pages}</p>` +
-      reviewTable(rows) +
-      `<p>${page > 1 ? `<a href="/app/reviews${qs(page - 1)}">← Plus récentes</a> ` : ""}${page < pages ? `<a href="/app/reviews${qs(page + 1)}">Plus anciennes →</a>` : ""}</p>`;
-    return render(reply, "Historique des revues", body, req);
+      liveZone(
+        "live-reviews",
+        store.liveStamp(ctx.scopeOf(req)),
+        `<p class="muted">${n(total)} résultat(s), page ${page} / ${pages} · <span class="hint">mise à jour automatique</span></p>` +
+          reviewTable(rows) +
+          `<p>${page > 1 ? `<a href="/app/reviews${qs(page - 1)}">← Plus récentes</a> ` : ""}${page < pages ? `<a href="/app/reviews${qs(page + 1)}">Plus anciennes →</a>` : ""}</p>`,
+      );
+    return render(reply, "Historique des revues", body, req, { scripts: [LIVE_SCRIPT] });
   });
+
+  // Empreinte lue par /static/live.js (WEB-14) ; jamais mise en cache, limitée au périmètre du compte.
+  app.get("/app/reviews/live", { preHandler: ctx.requireAuth }, async (req, reply) =>
+    reply.header("cache-control", "no-store").send({ stamp: store.liveStamp(ctx.scopeOf(req)) }),
+  );
+
+  app.get(LIVE_SCRIPT, async (_req, reply) => reply.type("text/javascript").header("cache-control", "no-cache").send(LIVE_JS));
 
   app.get("/app/reviews/:id", { preHandler: ctx.requireAuth }, async (req, reply) => {
     const id = Number((req.params as { id: string }).id);
@@ -187,6 +212,8 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
           findings.map(findingItem).join("") +
           `</ul>`
         : "");
+    // Revue en cours : la page se met à jour seule quand elle se termine (WEB-14).
+    if (r.status === "running") return render(reply, `Revue #${r.id}`, liveZone("live-review", store.liveStamp(ctx.scopeOf(req)), body), req, { scripts: [LIVE_SCRIPT] });
     return render(reply, `Revue #${r.id}`, body, req);
   });
 
@@ -224,3 +251,50 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     return render(reply, "Coûts et usage", body, req);
   });
 }
+
+/**
+ * Mise à jour automatique des listes de revues (WEB-14), sans framework ni script en ligne (CSP `script-src 'self'`).
+ * Toutes les `data-live-every` secondes, onglet visible seulement, le script lit l'empreinte de /app/reviews/live.
+ * Si elle a changé, il recharge la page courante en arrière-plan (mêmes filtres, même page) et remplace chaque zone
+ * `[data-live]` par la nouvelle. Session expirée ou erreur répétée : l'interrogation s'arrête, la page reste utilisable.
+ */
+const LIVE_JS = `"use strict";
+(function () {
+  var zones = document.querySelectorAll("[data-live]");
+  if (!zones.length || !window.fetch || !window.DOMParser) return;
+  var stamp = zones[0].getAttribute("data-live-stamp") || "";
+  var every = Math.max(5, Number(zones[0].getAttribute("data-live-every")) || 10) * 1000;
+  var busy = false, failures = 0, timer = null;
+  function stop() { if (timer) clearInterval(timer); timer = null; }
+  function fail() { if (++failures >= 5) stop(); }
+  function refresh(next) {
+    return fetch(location.href, { credentials: "same-origin", headers: { accept: "text/html" } }).then(function (r) {
+      if (!r.ok || r.redirected) { stop(); return; }
+      return r.text().then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        document.querySelectorAll("[data-live]").forEach(function (el) {
+          var fresh = el.id && doc.getElementById(el.id);
+          if (fresh) el.replaceWith(document.importNode(fresh, true));
+        });
+        stamp = next;
+      });
+    });
+  }
+  function tick() {
+    if (busy || document.hidden) return;
+    busy = true;
+    fetch("/app/reviews/live", { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } })
+      .then(function (r) {
+        if (!r.ok || r.redirected) { stop(); return; }
+        return r.json().then(function (d) {
+          failures = 0;
+          if (d && typeof d.stamp === "string" && d.stamp !== stamp) return refresh(d.stamp);
+        });
+      })
+      .catch(fail)
+      .then(function () { busy = false; });
+  }
+  timer = setInterval(tick, every);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && timer) tick(); });
+})();
+`;
