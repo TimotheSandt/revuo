@@ -171,9 +171,69 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect((await b.get("/app/reviews/4")).body).not.toContain("/rerun");
   });
 
+  it("les listes se mettent à jour seules : empreinte, zones et script (WEB-14)", async () => {
+    const { b, db } = await ready();
+    const s = new ReviewStore(db);
+    const stamp = async () => {
+      const r = await b.get("/app/reviews/live");
+      expect(r.statusCode).toBe(200);
+      expect(r.headers["cache-control"]).toBe("no-store");
+      return (JSON.parse(r.body) as { stamp: string }).stamp;
+    };
+    const first = await stamp();
+    expect(first).toBe(s.liveStamp());
+    // Les pages embarquent l'empreinte courante (pas de rechargement inutile au premier passage) et le script.
+    const hist = await b.get("/app/reviews?status=done");
+    expect(hist.body).toContain(`id="live-reviews" data-live data-live-stamp="${first}"`);
+    expect(hist.body).toContain('<script src="/static/live.js" defer></script>');
+    expect(hist.body.indexOf('id="live-reviews"')).toBeGreaterThan(hist.body.indexOf("</form>")); // filtres hors de la zone remplacée
+    expect((await b.get("/app")).body).toContain(`id="live-dashboard" data-live data-live-stamp="${first}"`);
+    const done = (await b.get("/app/reviews/1")).body;
+    expect(done).not.toContain("data-live"); // revue terminée : rien à suivre
+    expect(done).toContain('<div id="live-review">'); // mais la zone existe, pour remplacer une page ouverte pendant la revue
+    expect(done).not.toContain("/static/live.js");
+    // Nouvelle revue : l'empreinte change, la revue en cours suit sa fin.
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES ('o/a', 7, 'x', 't', 'running', 'review')").run();
+    const second = await stamp();
+    expect(second).not.toBe(first);
+    expect((await b.get("/app/reviews/6")).body).toContain(`id="live-review" data-live data-live-stamp="${second}"`);
+    // Fin de la revue : l'empreinte change encore.
+    db.prepare("UPDATE reviews SET status='done', finished_at='2026-12-02 10:00:05' WHERE id=6").run();
+    const third = await stamp();
+    expect(third).not.toBe(second);
+    // La page rechargée par le script contient la zone, sans suivi : remplacement de « en cours » par le résultat.
+    const finished = (await b.get("/app/reviews/6")).body;
+    expect(finished).toContain('<div id="live-review">');
+    expect(finished).not.toContain("data-live");
+    expect(finished).toContain("publiée");
+    // Échec d'une revue déjà terminée à la même seconde : le décompte des revues en cours la distingue aussi.
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES ('o/a', 8, 'y', 't', 'running', 'review')").run();
+    const fourth = await stamp();
+    s.fail(7, "boom");
+    expect(await stamp()).not.toBe(fourth);
+    const js = await b.get("/static/live.js");
+    expect(js.headers["content-type"]).toContain("text/javascript");
+    expect(js.body).toContain("/app/reviews/live");
+  });
+
+  it("l'empreinte reste limitée aux revues du compte (WEB-14)", () => {
+    const db = openDb(":memory:");
+    seed(db);
+    db.prepare("INSERT INTO users (github_id, login, role, status) VALUES (1, 'alice', 'member', 'active')").run();
+    const s = new ReviewStore(db);
+    const alice = { ownerId: 1 };
+    const before = s.liveStamp(alice);
+    const all = s.liveStamp();
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind) VALUES ('o/z', 1, 'x', 't', 'running', 'review')").run();
+    expect(s.liveStamp(alice)).toBe(before); // revue d'un autre compte : rien ne change pour alice
+    expect(s.liveStamp()).not.toBe(all);
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, kind, owner_id) VALUES ('o/y', 1, 'x', 't', 'running', 'review', 1)").run();
+    expect(s.liveStamp(alice)).not.toBe(before);
+  });
+
   it("exige la connexion complète", async () => {
     const { app } = makeApp();
-    for (const u of ["/app", "/app/reviews", "/app/reviews/1", "/app/usage"]) expect((await new Browser(app).get(u)).headers.location).toBe("/login");
+    for (const u of ["/app", "/app/reviews", "/app/reviews/1", "/app/reviews/live", "/app/usage"]) expect((await new Browser(app).get(u)).headers.location).toBe("/login");
   });
 });
 
