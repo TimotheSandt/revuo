@@ -14,7 +14,7 @@ const TOKEN_REFUSED = /^jeton d'installation refusé(?: \(| : )(\d{3})/;
 const PROVIDER_HTTP = /HTTP (\d{3})/;
 
 function githubExplanation(status: number, path: string, text: string): FailureExplanation {
-  const isDiff = /\/pulls\/\d+$|\/compare\//.test(path);
+  const isDiff = /\/pulls\/\d+$/.test(path); // le 406 d'un diff incrémental (compare) ne fait pas échouer la revue
   if (status === 406 && isDiff) {
     return {
       reason: "GitHub refuse de rendre le diff de cette PR : elle dépasse sa limite (300 fichiers ou 20 000 lignes).",
@@ -74,6 +74,12 @@ function providerExplanation(text: string): FailureExplanation {
       hint: "Attendez avant de relancer, ou ajoutez un fournisseur de repli dans l'ordre du compte ou du dépôt.",
     };
   }
+  if (!status && /TimeoutError|aborted|timed? ?out/i.test(text)) {
+    return {
+      reason: "La revue a dépassé le délai autorisé.",
+      hint: "Relancez la revue ; si cela se répète, augmentez REVIEW_TIMEOUT_MS ou choisissez un modèle plus rapide.",
+    };
+  }
   if (status >= 500) {
     return { reason: "Le service du fournisseur d'IA est indisponible.", hint: "Relancez la revue plus tard, ou ajoutez un fournisseur de repli." };
   }
@@ -105,18 +111,18 @@ export function explainFailure(error: string): FailureExplanation | undefined {
   if (/^réponse de l'agent non conforme/.test(text)) {
     return {
       reason: "Le mode agent a rendu une réponse inexploitable.",
-      hint: "Rien à faire : la revue a été refaite en mode simple (voir la revue suivante de la même PR).",
+      hint: "Un repli en mode simple a été tenté aussitôt : son résultat est la revue suivante de la même PR.",
     };
   }
   if (/^Aucun fournisseur d'IA configuré/.test(text)) {
     return { reason: "Aucun fournisseur d'IA n'est configuré pour ce dépôt.", hint: "Ajoutez un fournisseur page Fournisseurs, puis relancez la revue." };
   }
+  if (/^\[[\w-]+\] /.test(text)) return providerExplanation(text);
   if (/TimeoutError|aborted|timed? ?out|délai/i.test(text)) {
     return {
       reason: "La revue a dépassé le délai autorisé.",
       hint: "Relancez la revue ; si cela se répète, augmentez REVIEW_TIMEOUT_MS ou choisissez un modèle plus rapide.",
     };
   }
-  if (/^\[[\w-]+\] /.test(text)) return providerExplanation(text);
   return undefined;
 }

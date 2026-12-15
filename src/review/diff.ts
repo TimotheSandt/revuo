@@ -105,8 +105,29 @@ export interface PullFile {
   filename: string;
   previous_filename?: string;
   status: string;
+  /** Lignes changées : 0 pour un binaire modifié (GitHub ne compte pas ses lignes). */
+  changes?: number;
   /** Absent pour un fichier binaire ou trop volumineux. */
   patch?: string;
+}
+
+const C_QUOTE: Record<string, string> = { '"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r" };
+/** Caractère que Git n'écrit pas tel quel : contrôle ou hors ASCII. */
+const isRaw = (ch: string) => {
+  const c = ch.codePointAt(0)!;
+  return c < 0x20 || c >= 0x7f;
+};
+
+/** Chemin écrit comme Git (`core.quotePath`) : entre guillemets, échappé, dès qu'il contient un caractère spécial. */
+export function quoteGitPath(path: string): string {
+  if (!Array.from(path).some((ch) => ch === " " || C_QUOTE[ch] || isRaw(ch))) return path;
+  let out = "";
+  for (const ch of path) {
+    if (C_QUOTE[ch]) out += C_QUOTE[ch];
+    else if (isRaw(ch)) for (const b of Buffer.from(ch, "utf8")) out += `\\${b.toString(8).padStart(3, "0")}`;
+    else out += ch;
+  }
+  return `"${out}"`;
 }
 
 /**
@@ -115,15 +136,19 @@ export interface PullFile {
  */
 export function diffFromFiles(files: PullFile[]): string {
   const blocks = files.map((f) => {
+    const q = quoteGitPath;
     const oldPath = f.previous_filename ?? f.filename;
-    const lines = [`diff --git a/${oldPath} b/${f.filename}`];
-    if (f.status === "added") lines.push("new file mode 100644", "--- /dev/null", `+++ b/${f.filename}`);
-    else if (f.status === "removed") lines.push("deleted file mode 100644", `--- a/${oldPath}`, "+++ /dev/null");
+    const [a, b] = [q(`a/${oldPath}`), q(`b/${f.filename}`)];
+    const lines = [`diff --git ${a} ${b}`];
+    if (f.status === "added") lines.push("new file mode 100644", "--- /dev/null", `+++ ${b}`);
+    else if (f.status === "removed") lines.push("deleted file mode 100644", `--- ${a}`, "+++ /dev/null");
     else {
-      if (f.status === "renamed") lines.push(`rename from ${oldPath}`, `rename to ${f.filename}`);
-      lines.push(`--- a/${oldPath}`, `+++ b/${f.filename}`);
+      if (f.status === "renamed") lines.push(`rename from ${q(oldPath)}`, `rename to ${q(f.filename)}`);
+      lines.push(`--- ${a}`, `+++ ${b}`);
     }
     if (f.patch) lines.push(f.patch.replace(/\n$/, ""));
+    // Sans extrait et sans ligne comptée : binaire. Un gros fichier texte sans extrait garde un nombre de lignes et reste lisible.
+    else if (f.changes === 0 && f.status !== "renamed") lines.push(`Binary files ${a} and ${b} differ`);
     return lines.join("\n");
   });
   return blocks.length ? `${blocks.join("\n")}\n` : "";
