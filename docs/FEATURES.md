@@ -18,6 +18,7 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | REV-04 | Publication résumé + commentaires de ligne | Fait |
 | REV-05 | Revue incrémentale à chaque push | Fait |
 | REV-06 | Réponse aux mentions `@app` | Fait |
+| REV-07 | Revue des grosses PR (plus de 300 fichiers ou 20 000 lignes, que GitHub refuse de rendre en diff) | Fait |
 | PRV-01 | Interface Provider commune + repli | Fait |
 | PRV-02 | Claude par clé API | Partiel |
 | PRV-03 | Claude par abonnement (jeton `setup-token`, Agent SDK) | Partiel |
@@ -40,6 +41,7 @@ Statut : Absent / Partiel / Fait. « Fait » exige une preuve (fichier, symbole,
 | WEB-12 | Détails de chaque remarque (texte complet, suggestion) repliés derrière un bouton sur la page d'une revue ; nombre de remarques par gravité (critique, majeure, mineure, détail) dans l'historique et le tableau de bord | Fait |
 | WEB-13 | Nom lisible des fournisseurs partout sur le site (nom donné à l'ajout, sinon nom du type) au lieu de l'identifiant technique, réservé à la saisie manuelle ; ordre personnalisé d'un dépôt composé avec le même éditeur que l'ordre de repli du compte (fournisseurs disponibles en puces à ajouter, monter, descendre, retirer, « Suite de l'ordre du compte » comprise) | Fait |
 | WEB-14 | Historique, tableau de bord et page d'une revue en cours se mettent à jour seuls quand une revue arrive, se termine ou échoue, sans recharger la page (interrogation légère toutes les 10 s, onglet visible seulement) | Fait |
+| WEB-15 | Échec d'une revue expliqué sur le site : raison lisible, « Que faire », message de GitHub ou du fournisseur, raison en info-bulle dans les listes | Fait |
 | PRV-09 | Page Fournisseurs : « Ajouter un fournisseur » (choix du type, nom libre, paramètres propres au type, modèles suggérés ou récupérés auprès du fournisseur), modification, suppression, ordre de repli réglé par boutons | Fait |
 | PRV-10 | Plusieurs fournisseurs du même type par compte (identifiants `ollama`, `ollama-2`…), fournisseur par défaut du compte (premier de l'ordre, bouton « Définir par défaut »), choix du fournisseur par dépôt avec repli facultatif sur l'ordre du compte | Fait |
 | REP-01 | Dépôts : interrupteur « Tous les dépôts » (activé par défaut, nouveaux dépôts relus d'office), sinon ajout manuel ; activation et désactivation par dépôt dans les deux cas | Fait |
