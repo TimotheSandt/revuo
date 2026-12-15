@@ -105,6 +105,19 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect((await b.get("/app/reviews/abc")).statusCode).toBe(404);
   });
 
+  it("une revue en échec montre la raison lisible et la piste d'action, puis le message technique", async () => {
+    const { b, db } = await ready();
+    db.prepare("UPDATE reviews SET error=? WHERE id=4").run("GET /repos/o/b/pulls/3 : 406");
+    const d = await b.get("/app/reviews/4");
+    expect(d.body).toContain("GitHub refuse de rendre le diff de cette PR");
+    expect(d.body).toContain("<strong>Que faire :</strong>");
+    expect(d.body).toContain("Détail technique");
+    expect(d.body).toContain('<pre class="error">GET /repos/o/b/pulls/3 : 406</pre>');
+    // Dans les listes, la raison est en info-bulle du statut.
+    expect((await b.get("/app/reviews")).body).toMatch(/<span title="GitHub refuse de rendre le diff[^"]*"><span class="error">échec<\/span><\/span>/);
+    expect((await b.get("/app")).body).toMatch(/<span title="GitHub refuse de rendre le diff[^"]*"><span class="badge bad">Échec<\/span>/);
+  });
+
   it("chaque remarque a ses détails repliés, les listes montrent les gravités (WEB-12)", async () => {
     const { b, db } = await ready();
     new ReviewStore(db).addFindings(3, [

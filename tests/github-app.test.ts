@@ -1,6 +1,7 @@
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createAppJwt, GitHubClient, GitHubError } from "../src/github/app.js";
+import { parseDiff } from "../src/review/diff.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -57,6 +58,44 @@ describe("GitHubClient", () => {
     await expect(c.appRequest("/app")).rejects.toThrow();
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(f.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("le message d'erreur reprend celui de GitHub", async () => {
+    const f = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith("/access_tokens")) return json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);
+      return json({ message: "Resource not accessible by integration" }, 403);
+    });
+    const c = new GitHubClient({ appId: "1", privateKey, fetch: f as unknown as typeof fetch });
+    await expect(c.request(1, "GET", "/x")).rejects.toThrow("GET /x : 403 (GitHub : Resource not accessible by integration)");
+  });
+
+  it("getDiff reconstruit le diff d'une PR trop grosse (406) depuis la liste paginée des fichiers", async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}.ts`, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }));
+    const f = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/access_tokens")) return json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);
+      if (u.endsWith("/pulls/185")) {
+        expect((init?.headers as Record<string, string>).accept).toBe("application/vnd.github.diff");
+        return json({ message: "Sorry, the diff exceeded the maximum number of files (300).", errors: [{ code: "too_large" }] }, 406);
+      }
+      if (u.includes("/pulls/185/files?per_page=100&page=1")) return json(page1);
+      if (u.includes("/pulls/185/files?per_page=100&page=2")) return json([{ filename: "last.ts", status: "added", patch: "@@ -0,0 +1 @@\n+z" }]);
+      throw new Error(`inattendu : ${u}`);
+    });
+    const api = new GitHubClient({ appId: "1", privateKey, fetch: f as unknown as typeof fetch }).forInstallation(1);
+    const files = parseDiff(await api.getDiff("o/r", 185));
+    expect(files).toHaveLength(101);
+    expect(files[100]).toMatchObject({ path: "last.ts", status: "added" });
+  });
+
+  it("getDiff ne masque pas les autres erreurs", async () => {
+    const f = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith("/access_tokens")) return json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);
+      return json({ message: "Not Found" }, 404);
+    });
+    const api = new GitHubClient({ appId: "1", privateKey, fetch: f as unknown as typeof fetch }).forInstallation(1);
+    await expect(api.getDiff("o/r", 1)).rejects.toMatchObject({ status: 404 });
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it("getFile renvoie undefined sur 404", async () => {

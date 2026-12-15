@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { explainFailure } from "../review/failure.js";
 import { SEVERITIES } from "../review/schema.js";
 import { ReviewStore, type ReviewRow, type FindingRecord, type SeverityCounts, type UsageRow } from "../review/store.js";
 import { badge, csrfField, esc } from "./html.js";
@@ -36,6 +37,24 @@ function severitySummary(r: ReviewRow & { counts: SeverityCounts }): string {
   return `<span class="sev">${parts.length ? parts.join("") : badge("aucune remarque", "ok")}</span>`;
 }
 
+/** Statut d'une revue ; un échec porte sa raison lisible en info-bulle. */
+function statusLabel(r: ReviewRow, labels: Record<string, string>): string {
+  const label = labels[r.status] ?? esc(r.status);
+  if (r.status !== "failed" || !r.error) return label;
+  const why = explainFailure(r.error)?.reason ?? r.error.split("\n")[0]!;
+  return `<span title="${esc(why)}">${label}</span>`;
+}
+
+/** Bloc « Erreur » d'une revue en échec : raison lisible, piste d'action, puis message technique. */
+function errorBlock(error: string): string {
+  const x = explainFailure(error);
+  return (
+    `<h2>Erreur</h2>` +
+    (x ? `<div class="card"><p class="error"><strong>${esc(x.reason)}</strong></p><p><strong>Que faire :</strong> ${esc(x.hint)}</p></div><h3>Détail technique</h3>` : "") +
+    `<pre class="error">${esc(error)}</pre>`
+  );
+}
+
 /** Adresse du script de mise à jour automatique des listes (WEB-14). */
 const LIVE_SCRIPT = "/static/live.js";
 /** Intervalle d'interrogation, en secondes : une requête agrégée légère par onglet visible. */
@@ -61,7 +80,7 @@ function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[], providerO
         (r) =>
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
-          `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td>` +
+          `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${statusLabel(r, STATUS_LABEL)}</td>` +
           `<td>${severitySummary(r)}</td><td>${esc(providerOf(r))}</td><td class="num">${cost(r)}</td></tr>`,
       )
       .join("") +
@@ -80,7 +99,7 @@ function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf
         (r) =>
           `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
           `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(providerOf(r))}` : ""} · ${cost(r)}</div>${severitySummary(r)}</div>` +
-          `${st[r.status] ?? `<span class="badge">${esc(r.status)}</span>`}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
+          `${statusLabel(r, { ...st, [r.status]: st[r.status] ?? `<span class="badge">${esc(r.status)}</span>` })}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
       )
       .join("") +
     `</ul>`
@@ -225,13 +244,13 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       `<p><a href="/app/reviews">← Historique</a> · <a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">${esc(r.repo)} #${r.prNumber} sur GitHub</a></p>` +
       (rerun ? `<p>${rerun}${slug ? ` <span class="hint">ou, sur GitHub, commentez <code>@${esc(slug)} review</code> dans la PR</span>` : ""}</p>` : "") +
       `<div class="card table-card"><table><tr><th>Type</th><td>${r.kind === "question" ? "réponse à une mention" : "revue"} (${esc(r.trigger)})</td></tr>` +
-      `<tr><th>Statut</th><td>${STATUS_LABEL[r.status] ?? esc(r.status)}</td></tr>` +
+      `<tr><th>Statut</th><td>${statusLabel(r, STATUS_LABEL)}</td></tr>` +
       `<tr><th>Commit</th><td><code>${esc(r.headSha.slice(0, 12))}</code></td></tr>` +
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
       `<tr><th>Fournisseur</th><td>${r.provider ? esc(rowNamer()(r)) : "—"} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
       `<tr><th>Coût</th><td>${cost(r)}</td></tr></table></div>` +
-      (r.error ? `<h2>Erreur</h2><pre class="error">${esc(r.error)}</pre>` : "") +
+      (r.error ? errorBlock(r.error) : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length
         ? `<h2>Remarques (${findings.length})</h2><ul class="findings">` +

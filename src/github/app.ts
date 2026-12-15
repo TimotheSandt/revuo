@@ -1,4 +1,5 @@
 import { createSign } from "node:crypto";
+import { diffFromFiles, type PullFile } from "../review/diff.js";
 
 const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64url");
 
@@ -21,6 +22,25 @@ export class GitHubError extends Error {
     super(message);
   }
 }
+
+/** Message lisible d'une réponse d'erreur de GitHub (champ `message` du JSON), s'il y en a un. */
+export function githubErrorMessage(body: string): string | undefined {
+  try {
+    const j = JSON.parse(body) as { message?: unknown };
+    return typeof j.message === "string" && j.message.trim() ? j.message.trim().slice(0, 300) : undefined;
+  } catch {
+    return undefined; // page HTML d'une panne, corps vide…
+  }
+}
+
+/** Erreur d'un appel à l'API : méthode, chemin, code et, quand GitHub en donne un, son message. */
+function apiError(status: number, body: string, what: string): GitHubError {
+  const m = githubErrorMessage(body);
+  return new GitHubError(status, body, `${what} : ${status}${m ? ` (GitHub : ${m})` : ""}`);
+}
+
+/** Pages de 100 fichiers d'une PR : l'API n'en rend pas plus de 3 000. */
+const MAX_FILE_PAGES = 30;
 
 export interface GitHubClientOptions {
   appId: string;
@@ -64,7 +84,7 @@ export class GitHubClient {
       signal: this.signal(),
     });
     const text = await res.text();
-    if (!res.ok) throw new GitHubError(res.status, text, `jeton d'installation refusé (${res.status})`);
+    if (!res.ok) throw apiError(res.status, text, "jeton d'installation refusé");
     const json = JSON.parse(text) as { token: string; expires_at: string };
     this.tokens.set(installationId, { token: json.token, expiresAt: Date.parse(json.expires_at) });
     return json.token;
@@ -96,7 +116,7 @@ export class GitHubClient {
       signal: this.signal(),
     });
     const text = await res.text();
-    if (!res.ok) throw new GitHubError(res.status, text, `${method} ${path} : ${res.status}`);
+    if (!res.ok) throw apiError(res.status, text, `${method} ${path}`);
     return text;
   }
 
@@ -105,7 +125,7 @@ export class GitHubClient {
     const jwt = createAppJwt(this.opts.appId, this.opts.privateKey, this.now());
     const res = await this.f(`${this.base}${path}`, { headers: this.headers(jwt), signal: this.signal() });
     const text = await res.text();
-    if (!res.ok) throw new GitHubError(res.status, text, `GET ${path} : ${res.status}`);
+    if (!res.ok) throw apiError(res.status, text, `GET ${path}`);
     return JSON.parse(text);
   }
 
@@ -178,10 +198,30 @@ export class InstallationApi {
     return this.json("GET", `/repos/${repo}/pulls/${number}`);
   }
 
-  getDiff(repo: string, number: number): Promise<string> {
-    return this.client.request(this.installationId, "GET", `/repos/${repo}/pulls/${number}`, {
-      accept: "application/vnd.github.diff",
-    });
+  /**
+   * Diff unifié de la PR. GitHub refuse le format diff (406) au-delà de 300 fichiers ou 20 000 lignes :
+   * le diff est alors reconstruit à partir de la liste des fichiers et de leurs extraits (`patch`).
+   */
+  async getDiff(repo: string, number: number): Promise<string> {
+    try {
+      return await this.client.request(this.installationId, "GET", `/repos/${repo}/pulls/${number}`, {
+        accept: "application/vnd.github.diff",
+      });
+    } catch (e) {
+      if (!(e instanceof GitHubError && e.status === 406)) throw e;
+      return diffFromFiles(await this.listPullFiles(repo, number));
+    }
+  }
+
+  /** Fichiers modifiés par la PR, avec leur extrait de diff (absent pour un binaire ou un fichier trop gros). */
+  async listPullFiles(repo: string, number: number): Promise<PullFile[]> {
+    const out: PullFile[] = [];
+    for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+      const batch = await this.json<PullFile[]>("GET", `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`);
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   compareDiff(repo: string, base: string, head: string): Promise<string> {
