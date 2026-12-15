@@ -27,6 +27,7 @@ describe("explainFailure", () => {
     expect(explainFailure("[fallback] tous les fournisseurs ont échoué : [anthropic-api] HTTP 401: invalid x-api-key")?.hint).toMatch(/Fournisseurs/);
     expect(explainFailure("[openai] HTTP 429: rate")?.reason).toMatch(/limite/);
     expect(explainFailure("[ollama] injoignable (ECONNREFUSED)")?.hint).toMatch(/tunnel/);
+    expect(explainFailure("[ollama] injoignable (ETIMEDOUT)")?.hint).toMatch(/tunnel/);
     expect(explainFailure("[gemini] réponse tronquée (limite de jetons atteinte)")?.reason).toMatch(/coupée/);
     expect(explainFailure("The operation was aborted due to timeout")?.hint).toMatch(/REVIEW_TIMEOUT_MS/);
     // Un 504 du fournisseur n'est pas le délai global de la revue.

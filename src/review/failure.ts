@@ -74,12 +74,6 @@ function providerExplanation(text: string): FailureExplanation {
       hint: "Attendez avant de relancer, ou ajoutez un fournisseur de repli dans l'ordre du compte ou du dépôt.",
     };
   }
-  if (!status && /TimeoutError|aborted|timed? ?out/i.test(text)) {
-    return {
-      reason: "La revue a dépassé le délai autorisé.",
-      hint: "Relancez la revue ; si cela se répète, augmentez REVIEW_TIMEOUT_MS ou choisissez un modèle plus rapide.",
-    };
-  }
   if (status >= 500) {
     return { reason: "Le service du fournisseur d'IA est indisponible.", hint: "Relancez la revue plus tard, ou ajoutez un fournisseur de repli." };
   }
@@ -93,6 +87,12 @@ function providerExplanation(text: string): FailureExplanation {
     return {
       reason: "La réponse du modèle a été coupée : limite de jetons atteinte.",
       hint: "Choisissez un modèle qui accepte des réponses plus longues, ou relancez sur une PR plus petite.",
+    };
+  }
+  if (!status && /TimeoutError|aborted|timed? ?out/i.test(text)) {
+    return {
+      reason: "La revue a dépassé le délai autorisé.",
+      hint: "Relancez la revue ; si cela se répète, augmentez REVIEW_TIMEOUT_MS ou choisissez un modèle plus rapide.",
     };
   }
   return { reason: "Aucun fournisseur d'IA n'a pu produire la revue.", hint: "Le détail ci-dessous donne la réponse de chaque fournisseur ; vérifiez-les page Fournisseurs." };
