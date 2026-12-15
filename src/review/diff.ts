@@ -100,6 +100,35 @@ export function parseDiff(diff: string): DiffFile[] {
   return files;
 }
 
+/** Fichier d'une PR tel que le rend `GET /repos/{repo}/pulls/{n}/files`. */
+export interface PullFile {
+  filename: string;
+  previous_filename?: string;
+  status: string;
+  /** Absent pour un fichier binaire ou trop volumineux. */
+  patch?: string;
+}
+
+/**
+ * Diff unifié reconstruit à partir de la liste des fichiers d'une PR, lisible par `parseDiff`.
+ * Sert quand GitHub refuse de rendre le diff d'une grosse PR (406).
+ */
+export function diffFromFiles(files: PullFile[]): string {
+  const blocks = files.map((f) => {
+    const oldPath = f.previous_filename ?? f.filename;
+    const lines = [`diff --git a/${oldPath} b/${f.filename}`];
+    if (f.status === "added") lines.push("new file mode 100644", "--- /dev/null", `+++ b/${f.filename}`);
+    else if (f.status === "removed") lines.push("deleted file mode 100644", `--- a/${oldPath}`, "+++ /dev/null");
+    else {
+      if (f.status === "renamed") lines.push(`rename from ${oldPath}`, `rename to ${f.filename}`);
+      lines.push(`--- a/${oldPath}`, `+++ b/${f.filename}`);
+    }
+    if (f.patch) lines.push(f.patch.replace(/\n$/, ""));
+    return lines.join("\n");
+  });
+  return blocks.length ? `${blocks.join("\n")}\n` : "";
+}
+
 /** Lignes commentables côté droit (ajoutées ou de contexte). */
 export function commentableLines(file: DiffFile): Set<number> {
   const s = new Set<number>();
