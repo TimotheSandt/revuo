@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Billing, Usage } from "../providers/types.js";
+import { estimateCarbon } from "./carbon.js";
 
 export interface FindingRecord {
   path: string;
@@ -201,16 +202,30 @@ export class ReviewStore {
    */
   usage(by: "provider" | "repo" | "month", since?: string, scope?: Scope): UsageRow[] {
     const key = by === "provider" ? "coalesce(provider, '(aucun)')" : by === "repo" ? "repo" : "substr(started_at, 1, 7)";
-    return this.db
+    // Groupé aussi par modèle : l'estimation carbone (WEB-16) dépend du modèle, puis les groupes sont fusionnés par clé.
+    const parts = this.db
       .prepare(
-        `SELECT ${key} AS key, COUNT(*) AS calls,
+        `SELECT ${key} AS key, model, COUNT(*) AS calls,
            SUM(status = 'done') AS done, SUM(status = 'failed') AS failed,
            SUM(kind = 'review') AS reviews, SUM(kind = 'question') AS questions,
            coalesce(SUM(input_tokens), 0) AS inputTokens, coalesce(SUM(output_tokens), 0) AS outputTokens,
            coalesce(SUM(cost_usd), 0) AS cost, SUM(provider IS NOT NULL AND cost_usd IS NULL) AS unknownCost
-         FROM reviews WHERE started_at >= ?${scope ? " AND owner_id = ?" : ""} GROUP BY key ORDER BY ${by === "month" ? "key DESC" : "calls DESC, key"}`,
+         FROM reviews WHERE started_at >= ?${scope ? " AND owner_id = ?" : ""} GROUP BY key, model`,
       )
-      .all(...[since ?? "0000", ...(scope ? [scope.ownerId] : [])]) as unknown as UsageRow[];
+      .all(...[since ?? "0000", ...(scope ? [scope.ownerId] : [])]) as unknown as (Omit<UsageRow, "co2eG" | "energyWh"> & { model: string | null })[];
+    const byKey = new Map<string, UsageRow>();
+    for (const { model, ...p } of parts) {
+      const c = estimateCarbon(model, p.inputTokens, p.outputTokens);
+      const a = byKey.get(p.key);
+      if (!a) {
+        byKey.set(p.key, { ...p, calls: Number(p.calls), energyWh: c?.energyWh ?? 0, co2eG: c?.co2eG ?? 0 });
+        continue;
+      }
+      for (const f of ["calls", "done", "failed", "reviews", "questions", "inputTokens", "outputTokens", "cost", "unknownCost"] as const) a[f] += Number(p[f]);
+      a.energyWh += c?.energyWh ?? 0;
+      a.co2eG += c?.co2eG ?? 0;
+    }
+    return [...byKey.values()].sort((x, y) => (by === "month" ? (x.key < y.key ? 1 : -1) : y.calls - x.calls || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)));
   }
 }
 
@@ -256,4 +271,7 @@ export interface UsageRow {
   outputTokens: number;
   cost: number;
   unknownCost: number;
+  /** Estimation carbone (WEB-16, src/review/carbon.ts) des appels au modèle : énergie en Wh, émissions en g CO₂e. */
+  energyWh: number;
+  co2eG: number;
 }

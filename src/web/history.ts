@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { estimateCarbon, formatCo2e, formatWh, GRID_G_PER_KWH, PUE } from "../review/carbon.js";
 import { explainFailure } from "../review/failure.js";
 import { SEVERITIES } from "../review/schema.js";
 import { ReviewStore, type ReviewRow, type FindingRecord, type SeverityCounts, type UsageRow } from "../review/store.js";
@@ -17,6 +18,18 @@ const cost = (r: { provider: string | null; costUsd: number | null }) =>
   isSubscription(r.provider) && r.costUsd !== null
     ? `<span title="Abonnement : non facturé à l'usage. Coût équivalent si l'appel avait été payé avec une clé API.">≈ ${usd(r.costUsd)} (équiv. API)</span>`
     : usd(r.costUsd);
+/** Estimation carbone d'un appel (WEB-16) ; « — » sans appel au modèle. Méthode : docs/CARBONE.md. */
+const carbon = (r: { model: string | null; inputTokens: number | null; outputTokens: number | null }) => {
+  const c = estimateCarbon(r.model, r.inputTokens, r.outputTokens);
+  return c ? `<span title="Estimation : ${esc(formatWh(c.energyWh))}, ${esc(c.profile.basis)}">≈ ${esc(formatCo2e(c.co2eG))}</span>` : "—";
+};
+/** Ligne « Impact carbone » de la page d'une revue : émissions, énergie et hypothèse de taille du modèle. */
+const carbonDetail = (r: { model: string | null; inputTokens: number | null; outputTokens: number | null }) => {
+  const c = estimateCarbon(r.model, r.inputTokens, r.outputTokens);
+  return c
+    ? `≈ ${esc(formatCo2e(c.co2eG))} (${esc(formatWh(c.energyWh))}) <span class="hint">estimation, ${esc(c.profile.basis)} · <a href="/app/usage#carbone">méthode</a></span>`
+    : "—";
+};
 /** Gravités du schéma des remarques (`SEVERITIES`), libellé et couleur de pastille. */
 const SEVERITY: Record<(typeof SEVERITIES)[number], { label: string; plural: string; kind: "bad" | "warn" | "off" }> = {
   critical: { label: "critique", plural: "critiques", kind: "bad" },
@@ -74,14 +87,14 @@ type RowName = (r: ReviewRow) => string;
 function reviewTable(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf: RowName): string {
   if (!rows.length) return `<p class="muted">Aucune revue pour l'instant.</p>`;
   return (
-    `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Remarques</th><th>Fournisseur</th><th class="num">Coût</th></tr></thead><tbody>` +
+    `<div class="card table-card"><table><thead><tr><th>Date (UTC)</th><th>Dépôt</th><th>PR</th><th>Type</th><th>Statut</th><th>Remarques</th><th>Fournisseur</th><th class="num">Coût</th><th class="num" title="Estimation de l'impact carbone, voir « Coûts et usage »">CO₂e</th></tr></thead><tbody>` +
     rows
       .map(
         (r) =>
           `<tr><td><a href="/app/reviews/${r.id}">${esc(r.startedAt.slice(0, 16))}</a></td><td>${esc(r.repo)}</td>` +
           `<td><a href="https://github.com/${esc(r.repo)}/pull/${r.prNumber}">#${r.prNumber}</a></td>` +
           `<td>${r.kind === "question" ? "question" : "revue"}</td><td>${statusLabel(r, STATUS_LABEL)}</td>` +
-          `<td>${severitySummary(r)}</td><td>${esc(providerOf(r))}</td><td class="num">${cost(r)}</td></tr>`,
+          `<td>${severitySummary(r)}</td><td>${esc(providerOf(r))}</td><td class="num">${cost(r)}</td><td class="num">${carbon(r)}</td></tr>`,
       )
       .join("") +
     `</tbody></table></div>`
@@ -98,7 +111,7 @@ function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf
       .map(
         (r) =>
           `<li><div class="what"><a href="/app/reviews/${r.id}">${esc(r.repo)} #${r.prNumber}</a>` +
-          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(providerOf(r))}` : ""} · ${cost(r)}</div>${severitySummary(r)}</div>` +
+          `<div class="meta">${r.kind === "question" ? "réponse à une mention" : "revue"}${r.provider ? ` · ${esc(providerOf(r))}` : ""} · ${cost(r)}${r.inputTokens || r.outputTokens ? ` · ${carbon(r)}` : ""}</div>${severitySummary(r)}</div>` +
           `${statusLabel(r, { ...st, [r.status]: st[r.status] ?? `<span class="badge">${esc(r.status)}</span>` })}<span class="meta">${esc(r.startedAt.slice(0, 16))} UTC</span></li>`,
       )
       .join("") +
@@ -109,17 +122,17 @@ function reviewList(rows: (ReviewRow & { counts: SeverityCounts })[], providerOf
 function usageTable(title: string, rows: UsageRow[], label: (key: string) => string = (k) => k): string {
   if (!rows.length) return `<section class="card"><h2 class="cap">${esc(title)}</h2><p class="muted">Aucune donnée sur la période.</p></section>`;
   const tot = rows.reduce(
-    (a, r) => ({ calls: a.calls + r.calls, failed: a.failed + r.failed, inp: a.inp + r.inputTokens, out: a.out + r.outputTokens, cost: a.cost + r.cost, unk: a.unk + r.unknownCost }),
-    { calls: 0, failed: 0, inp: 0, out: 0, cost: 0, unk: 0 },
+    (a, r) => ({ calls: a.calls + r.calls, failed: a.failed + r.failed, inp: a.inp + r.inputTokens, out: a.out + r.outputTokens, cost: a.cost + r.cost, unk: a.unk + r.unknownCost, co2: a.co2 + r.co2eG }),
+    { calls: 0, failed: 0, inp: 0, out: 0, cost: 0, unk: 0, co2: 0 },
   );
-  const line = (k: string, r: { calls: number; failed: number; inp: number; out: number; cost: number; unk: number }, strong = false) => {
+  const line = (k: string, r: { calls: number; failed: number; inp: number; out: number; cost: number; unk: number; co2: number }, strong = false) => {
     const td = (s: string, num = false) => `<td${num ? ' class="num"' : ""}>${strong ? `<strong>${s}</strong>` : s}</td>`;
-    return `<tr>${td(k)}${td(n(r.calls), true)}${td(n(r.failed), true)}${td(n(r.inp), true)}${td(n(r.out), true)}${td(usd(r.cost), true)}${td(r.unk ? n(r.unk) : "", true)}</tr>`;
+    return `<tr>${td(k)}${td(n(r.calls), true)}${td(n(r.failed), true)}${td(n(r.inp), true)}${td(n(r.out), true)}${td(usd(r.cost), true)}${td(r.unk ? n(r.unk) : "", true)}${td(r.inp + r.out ? `≈ ${formatCo2e(r.co2)}` : "—", true)}</tr>`;
   };
   return (
     `<section class="card table-card"><h2 class="cap">${esc(title)}</h2><table><thead><tr><th></th><th class="num" title="Revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle">Tentatives</th><th class="num">Échecs</th><th class="num">Jetons entrée</th>` +
-    `<th class="num">Jetons sortie</th><th class="num">Coût connu</th><th class="num">Sans coût</th></tr></thead><tbody>` +
-    rows.map((r) => line(esc(label(r.key)), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost })).join("") +
+    `<th class="num">Jetons sortie</th><th class="num">Coût connu</th><th class="num">Sans coût</th><th class="num" title="Estimation de l'impact carbone des appels au modèle">CO₂e estimé</th></tr></thead><tbody>` +
+    rows.map((r) => line(esc(label(r.key)), { calls: r.calls, failed: r.failed, inp: r.inputTokens, out: r.outputTokens, cost: r.cost, unk: r.unknownCost, co2: r.co2eG })).join("") +
     (rows.length > 1 ? line("Total", tot, true) : "") +
     `</tbody></table></section>`
   );
@@ -170,7 +183,7 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const providerKey = keyNamer(req);
     const week = store.usage("provider", sqlDate(now() - 7 * 86_400_000), ctx.scopeOf(req));
     const month = store.usage("provider", sqlDate(now() - 30 * 86_400_000), ctx.scopeOf(req));
-    const sum = (rows: UsageRow[], k: "calls" | "failed" | "cost") => rows.reduce((a, r) => a + r[k], 0);
+    const sum = (rows: UsageRow[], k: "calls" | "failed" | "cost" | "co2eG") => rows.reduce((a, r) => a + r[k], 0);
     const recent = store.list({ limit: 10, offset: 0, scope: ctx.scopeOf(req) }).rows;
     const calls = sum(week, "calls");
     const failed = sum(week, "failed");
@@ -188,7 +201,8 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       "live-dashboard",
       store.liveStamp(ctx.scopeOf(req)),
       `<div class="card"><p class="summary">Ces 7 derniers jours : <strong>${n(calls)}</strong> tentative(s) de revue ou de réponse, ` +
-      `<span class="hl${failed ? " bad" : ""}">${n(failed)} échec(s)</span>. Sur 30 jours, le coût connu est de <span class="hl info">${usd(sum(month, "cost"))}</span>.</p>` +
+      `<span class="hl${failed ? " bad" : ""}">${n(failed)} échec(s)</span>. Sur 30 jours, le coût connu est de <span class="hl info">${usd(sum(month, "cost"))}</span> ` +
+      `et l'impact carbone estimé de <span class="hl info">≈ ${formatCo2e(sum(month, "co2eG"))}</span>.</p>` +
       `<p class="hint">Connecté en tant que <strong>${esc(s.login)}</strong> · <a href="/app/usage">détail des coûts</a></p></div>` +
       `<div class="cols"><section class="card wide"><div class="card-head"><h2 class="cap">Dernières revues</h2><a href="/app/reviews">Tout l'historique</a></div>${reviewList(recent, providerOf)}</section>` +
       `<div class="narrow"><section class="card"><h2 class="cap">Par fournisseur, 7 jours</h2>${byProvider}</section></div></div>`,
@@ -249,7 +263,8 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
       `<tr><th>Début / fin (UTC)</th><td>${esc(r.startedAt)} / ${esc(r.finishedAt ?? "—")}</td></tr>` +
       `<tr><th>Fournisseur</th><td>${r.provider ? esc(rowNamer()(r)) : "—"} · ${esc(r.model ?? "")}</td></tr>` +
       `<tr><th>Jetons</th><td>${n(r.inputTokens)} en entrée, ${n(r.outputTokens)} en sortie</td></tr>` +
-      `<tr><th>Coût</th><td>${cost(r)}</td></tr></table></div>` +
+      `<tr><th>Coût</th><td>${cost(r)}</td></tr>` +
+      `<tr><th>Impact carbone</th><td>${carbonDetail(r)}</td></tr></table></div>` +
       (r.error ? errorBlock(r.error) : "") +
       (r.summary ? `<h2>Résumé</h2><pre>${esc(r.summary)}</pre>` : "") +
       (findings.length
@@ -291,6 +306,9 @@ export function registerHistoryPages(app: FastifyInstance, ctx: WebContext): voi
     const body =
       `<p>Période : ${links}</p>` +
       `<p class="muted">Tentatives : revues et réponses lancées, y compris celles qui ont échoué avant l'appel au modèle. Coût connu : calculé d'après les tarifs renseignés (clé API) ou estimé par le SDK Claude (abonnement, estimation et non facture). « Sans coût » : appels au modèle sans montant connu.</p>` +
+      `<p class="muted" id="carbone">CO₂e estimé : ordre de grandeur calculé d'après le modèle et les jetons, pas une mesure (les fournisseurs ne publient ni la taille de leurs modèles ni leur matériel). ` +
+      `Énergie d'un GPU H100 selon les paramètres actifs du modèle, plus le serveur et le centre de données (PUE ${String(PUE).replace(".", ",")}), ` +
+      `multipliée par l'intensité carbone moyenne de l'électricité mondiale (${GRID_G_PER_KWH} g CO₂e/kWh, Ember 2025). Méthode et sources : docs/CARBONE.md du dépôt.</p>` +
       usageTable("Par fournisseur", store.usage("provider", since, ctx.scopeOf(req)), keyNamer(req)) +
       usageTable("Par dépôt", store.usage("repo", since, ctx.scopeOf(req))) +
       usageTable("Par mois", store.usage("month", since, ctx.scopeOf(req)));
