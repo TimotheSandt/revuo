@@ -20,7 +20,7 @@ Code : [`src/review/carbon.ts`](../src/review/carbon.ts). Le calcul se fait à l
 | Calcul par jeton | 2 × P × 10⁹ opérations | Règle usuelle pour un transformeur (une multiplication et une addition par paramètre). |
 | GPU de référence | NVIDIA H100 SXM : 989 TFLOPS (BF16, dense), 700 W | [Fiche technique NVIDIA H100](https://www.nvidia.com/en-us/data-center/h100/). Même GPU de référence qu'EcoLogits. |
 | Utilisation du GPU, entrée (prefill) | 50 % | Hypothèse : le traitement du prompt est limité par le calcul, et bien parallélisé. |
-| Utilisation du GPU, sortie (décodage) | 10 % | Hypothèse : la génération est limitée par la mémoire. Avec ce taux, un modèle dense de 100 Md de paramètres donne 3,9 × 10⁻⁴ Wh par jeton de sortie, exactement la valeur d'EcoLogits pour ce modèle servi sur 4 H100 (lot de 64 requêtes). Le test `tests/carbon.test.ts` vérifie cette concordance. |
+| Utilisation du GPU, sortie (décodage) | 10 % | Hypothèse : la génération est limitée par la mémoire. Avec ce taux, un modèle dense de 100 Md de paramètres donne 3,93 × 10⁻⁴ Wh par jeton de sortie, à 1 % de la valeur d'EcoLogits pour ce modèle servi sur 4 H100 avec des lots de 64 requêtes (3,905 × 10⁻⁴). Le test `tests/carbon.test.ts` vérifie cet écart relatif. |
 | e_in | 7,9 × 10⁻⁷ Wh par jeton et par milliard de paramètres actifs | Déduit des trois lignes précédentes. |
 | e_out | 3,9 × 10⁻⁶ Wh par jeton et par milliard de paramètres actifs | Idem. |
 | Surcoût serveur | × 1,21 | Part du serveur hors GPU (processeurs, mémoire, réseau) : 1,2 kW pour 8 GPU, d'après l'instance de référence d'EcoLogits (AWS p5.48xlarge). |

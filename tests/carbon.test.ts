@@ -24,7 +24,8 @@ describe("Estimation carbone (WEB-16)", () => {
 
   it("décodage cohérent avec EcoLogits : 100 Md de paramètres denses sur 4 H100 ≈ 3,9e-4 Wh par jeton", () => {
     const eco = 4 * (1.17e-6 * Math.exp(-1.12e-2 * 64) * 100 + 4.05e-5);
-    expect(WH_PER_OUTPUT_TOKEN_PER_B * 100).toBeCloseTo(eco, 4);
+    // Écart relatif : 3,93e-4 contre 3,905e-4, soit 0,6 %.
+    expect(Math.abs((WH_PER_OUTPUT_TOKEN_PER_B * 100) / eco - 1)).toBeLessThan(0.01);
   });
 
   it("énergie et émissions : formule, linéarité, rien sans jeton", () => {
