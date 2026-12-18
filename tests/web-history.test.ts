@@ -5,6 +5,7 @@ import { loadEnv } from "../src/config/env.js";
 import { openDb } from "../src/db/index.js";
 import type { InstallationApi } from "../src/github/app.js";
 import { ReviewService } from "../src/review/service.js";
+import { estimateCarbon, formatCo2e, formatWh } from "../src/review/carbon.js";
 import { ReviewStore } from "../src/review/store.js";
 import { DIFF } from "./fixtures.js";
 import { Browser, csrfOf, enroll, makeApp, masterKey } from "./web-helpers.js";
@@ -69,6 +70,21 @@ describe("ReviewStore : lecture et agrégats", () => {
     expect(s.usage("repo").map((r) => r.key).sort()).toEqual(["o/a", "o/b", "o/c"]);
     expect(s.usage("month").map((r) => r.key)).toEqual(["2026-12", "2026-11", "2026-06"]);
   });
+
+  it("estime le carbone par modèle puis l'additionne par clé (WEB-16)", () => {
+    const db = openDb(":memory:");
+    seed(db);
+    // Même fournisseur, autre modèle : estimé avec sa propre taille avant l'addition.
+    db.prepare("INSERT INTO reviews (repo, pr_number, head_sha, trigger, status, provider, model, input_tokens, output_tokens, cost_usd, started_at, kind) VALUES ('o/a', 5, 'x', 't', 'done', 'claude-api', 'claude-haiku-5-5', 50000, 1000, 0.1, '2026-12-01 10:00:00', 'review')").run();
+    const s = new ReviewStore(db);
+    const api = s.usage("provider", "2026-11-02 10:00:00").find((r) => r.key === "claude-api")!;
+    const expected = estimateCarbon("m", 1100, 220)!.co2eG + estimateCarbon("claude-haiku-5-5", 50000, 1000)!.co2eG;
+    expect(api).toMatchObject({ calls: 3, inputTokens: 51100, outputTokens: 1220 });
+    expect(api.co2eG).toBeCloseTo(expected, 10);
+    expect(api.energyWh).toBeGreaterThan(0);
+    expect(s.usage("provider").find((r) => r.key === "(aucun)")).toMatchObject({ co2eG: 0, energyWh: 0 });
+    expect(s.usage("provider").map((r) => r.key)).toEqual(["claude-api", "(aucun)", "claude-subscription"]);
+  });
 });
 
 describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
@@ -100,6 +116,11 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     const d = await b.get("/app/reviews/1");
     expect(d.body).toContain("Résumé &lt;b&gt;gras&lt;/b&gt;");
     expect(d.body.indexOf("Grave")).toBeLessThan(d.body.indexOf("Petit"));
+    // WEB-16 : impact carbone estimé, à côté du coût, dans le détail et l'historique.
+    const c = estimateCarbon("m", 1000, 200)!;
+    expect(d.body).toContain(`<tr><th>Impact carbone</th><td>≈ ${formatCo2e(c.co2eG)} (${formatWh(c.energyWh)})`);
+    expect(all.body).toContain(`>≈ ${formatCo2e(c.co2eG)}</span></td></tr>`);
+    expect((await b.get("/app/reviews/4")).body).toContain("<tr><th>Impact carbone</th><td>—</td></tr>");
     expect((await b.get("/app/reviews/4")).body).toContain("quota &lt;atteint&gt;");
     expect((await b.get("/app/reviews/999")).statusCode).toBe(404);
     expect((await b.get("/app/reviews/abc")).statusCode).toBe(404);
@@ -138,6 +159,7 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     expect(hist.body).toContain("1 majeure</span>");
     expect(hist.body).toContain("aucune remarque"); // revue publiée sans remarque (o/c)
     const dash = await b.get("/app");
+    expect(dash.body).toContain("l'impact carbone estimé de");
     expect(dash.body).toContain("1 critique</span>");
     expect(dash.body).toContain("1 majeure</span>");
   });
@@ -151,6 +173,8 @@ describe("pages Historique et Coûts (WEB-07, WEB-08)", () => {
     const all = await b.get("/app/usage?period=all");
     expect(all.body).toContain("o/c");
     expect(all.body).toContain("9.55 $");
+    expect(all.body).toContain("CO₂e estimé");
+    expect(all.body).toContain('id="carbone"');
     const week = await b.get("/app/usage?period=7");
     expect(week.body).not.toContain("Claude (abonnement)");
     for (const p of ["toString", "__proto__", "inconnu"]) {
